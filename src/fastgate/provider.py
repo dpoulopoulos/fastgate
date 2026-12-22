@@ -66,6 +66,7 @@ class Provider:
         client_kwargs: dict[str, Any] = {
             "scope": " ".join(config.scopes),
             "redirect_uri": config.redirect_uri,
+            "code_challenge_method": "S256",
         }
         if transport is not None:
             client_kwargs["transport"] = transport
