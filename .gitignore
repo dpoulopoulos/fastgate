@@ -23,3 +23,7 @@ htmlcov/
 
 # OS files
 .DS_Store
+
+# Documentation build and link checker cache
+_build/
+.lycheecache
