@@ -1,6 +1,10 @@
 """The HTTP routes of fastgate."""
 
-from fastapi import APIRouter, Request
+from typing import Any
+
+import httpx2
+from authlib.common.errors import AuthlibBaseError
+from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import RedirectResponse
 
 from fastgate.provider import Provider
@@ -25,4 +29,37 @@ def create_router(provider: Provider) -> APIRouter:
         """Send the user to the provider to sign in."""
         return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
 
+    @router.get("/callback")
+    async def callback(request: Request) -> dict[str, Any]:
+        """Receive the user back from the provider and return the verified claims.
+
+        Authlib checks the `state`, exchanges the code for tokens with the PKCE
+        verifier, and validates the ID token: signature, `iss`, `aud`, `exp`,
+        `iat`, and `nonce`. It deletes the sign-in values from the session.
+
+        Raises:
+            HTTPException: With the status 400 if a check fails, or 502 if a
+                request to the provider fails.
+        """
+        try:
+            token = await provider.client.authorize_access_token(request)
+        except AuthlibBaseError as error:
+            raise _rejected(
+                400, error.error or "invalid_request", error.description or ""
+            ) from error
+        except httpx2.HTTPError as error:
+            raise _rejected(
+                502, "provider_unavailable", "A request to the provider failed."
+            ) from error
+        claims = token.get("userinfo")
+        if claims is None:
+            raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
+        return dict(claims)
+
     return router
+
+
+def _rejected(status_code: int, error: str, description: str) -> HTTPException:
+    """Return the HTTP error for a callback that fastgate does not accept."""
+    detail = {"error": error, "error_description": description}
+    return HTTPException(status_code=status_code, detail=detail)
