@@ -3,13 +3,13 @@
 import base64
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
-from conftest import FakeIdP
+from conftest import OTHER_KEY, FakeIdP
 from fastapi import FastAPI
 
 from fastgate import Provider, create_router
@@ -106,3 +106,198 @@ async def test_login_without_a_session_middleware_fails_clearly(provider: Provid
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
         with pytest.raises(AssertionError, match="SessionMiddleware"):
             await c.get("/login")
+
+
+SignIn = Callable[[], Awaitable[str]]
+
+
+def error_of(response: httpx2.Response) -> str:
+    """Return the error code of a rejected callback."""
+    error: str = response.json()["detail"]["error"]
+    return error
+
+
+async def test_callback_returns_the_verified_claims(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A valid callback gives the claims of the ID token."""
+    response = await browser.get(await sign_in())
+    assert response.status_code == 200
+    claims = response.json()
+    assert claims["sub"] == "user-1"
+    assert claims["email"] == "ada@example.com"
+    assert claims["name"] == "Ada Lovelace"
+    assert claims["iss"] == "https://idp.example.com"
+    assert claims["aud"] == "my-client"
+
+
+async def test_callback_sends_the_pkce_verifier_and_the_code(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The token request has the code, the verifier, and the redirect URI."""
+    await browser.get(await sign_in())
+    (form,) = idp.token_requests
+    assert form["grant_type"] == "authorization_code"
+    assert form["code"] == "code-1"
+    assert form["code_verifier"]
+    assert form["redirect_uri"] == "https://app.example.com/auth/callback"
+
+
+async def test_callback_deletes_the_sign_in_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The cookie with the `state`, `nonce`, and verifier is deleted after one use."""
+    url = await sign_in()
+    assert "session" in browser.cookies
+    await browser.get(url)
+    assert "session" not in browser.cookies
+
+
+async def test_callback_cannot_be_used_twice(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
+    """A second request with the same code and state is rejected."""
+    url = await sign_in()
+    await browser.get(url)
+    response = await browser.get(url)
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+
+
+async def test_callback_with_a_wrong_state_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A state that this browser did not start is rejected before any token request."""
+    await sign_in()
+    response = await browser.get("/auth/callback?code=code-1&state=forged")
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    assert idp.token_requests == []
+
+
+async def test_callback_without_a_state_is_rejected(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A callback with no state is rejected."""
+    await sign_in()
+    response = await browser.get("/auth/callback?code=code-1")
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+
+
+async def test_callback_from_another_browser_is_rejected(app: FastAPI, sign_in: SignIn) -> None:
+    """A callback without the cookie of the sign-in is rejected."""
+    url = await sign_in()
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        response = await c.get(url)
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+
+
+async def test_callback_with_a_provider_error_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An error from the provider, for example a cancelled sign-in, is reported."""
+    await sign_in()
+    response = await browser.get(
+        "/auth/callback?error=access_denied&error_description=The+user+cancelled"
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == {
+        "error": "access_denied",
+        "error_description": "The user cancelled",
+    }
+    assert idp.token_requests == []
+
+
+async def test_callback_with_a_wrong_code_is_rejected(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A code that the provider does not accept is rejected."""
+    url = (await sign_in()).replace("code-1", "code-forged")
+    response = await browser.get(url)
+    assert response.status_code == 400
+    assert error_of(response) == "invalid_grant"
+
+
+async def test_callback_with_a_bad_signature_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An ID token signed with a key that is not the provider's is rejected."""
+    idp.signing_key = OTHER_KEY
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "bad_signature"
+
+
+@pytest.mark.parametrize(
+    ("claim", "value", "error"),
+    [
+        ("iss", "https://evil.example.com", "invalid_claim"),
+        ("aud", "another-client", "invalid_claim"),
+        ("exp", 1_000_000_000, "expired_token"),
+        ("iat", 4_000_000_000, "invalid_claim"),
+        ("nonce", "another-nonce", "invalid_claim"),
+        ("iss", None, "missing_claim"),
+        ("sub", None, "missing_claim"),
+        ("aud", None, "missing_claim"),
+        ("exp", None, "missing_claim"),
+        ("iat", None, "missing_claim"),
+        ("nonce", None, "missing_claim"),
+    ],
+)
+async def test_callback_with_a_bad_claim_is_rejected(
+    claim: str,
+    value: object,
+    error: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """An ID token with a wrong or missing required claim is rejected."""
+    idp.claims[claim] = value
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == error
+
+
+async def test_callback_with_a_token_that_is_not_a_jwt_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An ID token that cannot be decoded is rejected."""
+    idp.token_response["id_token"] = "not-a-jwt"
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "decode_error"
+
+
+async def test_callback_with_an_unsigned_token_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An ID token with the algorithm `none` is rejected."""
+    header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode()
+    payload = base64.urlsafe_b64encode(b'{"sub":"user-1"}').rstrip(b"=").decode()
+    idp.token_response["id_token"] = f"{header}.{payload}."
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "unsupported_algorithm"
+
+
+async def test_callback_without_an_id_token_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A token response with no ID token does not prove who the user is."""
+    idp.token_response["id_token"] = None
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "missing_id_token"
+
+
+async def test_callback_when_the_provider_is_down_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A failed request to the provider is not the fault of the user."""
+    url = await sign_in()
+    idp.down = True
+    response = await browser.get(url)
+    assert response.status_code == 502
+    assert error_of(response) == "provider_unavailable"
