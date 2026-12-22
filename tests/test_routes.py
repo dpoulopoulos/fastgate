@@ -326,3 +326,51 @@ async def test_callback_when_the_provider_is_down_is_a_bad_gateway(
     response = await browser.get(url)
     assert response.status_code == 502
     assert error_of(response) == "provider_unavailable"
+
+
+async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
+    """A protected route returns the user after sign-in, and 401 after sign-out."""
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).status_code == 200
+    await browser.post("/auth/logout")
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_logout_deletes_the_cookie(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
+    """The browser does not keep the session cookie after sign-out."""
+    await browser.get(await sign_in())
+    await browser.post("/auth/logout")
+    assert "fastgate_session" not in browser.cookies
+
+
+async def test_logout_redirects_to_the_home_page(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """After sign-out, the user goes to `/` by default."""
+    await browser.get(await sign_in())
+    response = await browser.post("/auth/logout")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+async def test_logout_redirect_can_be_changed(provider: Provider) -> None:
+    """The application selects where the user goes after sign-out."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret")
+    app.include_router(create_router(provider, after_logout="/goodbye"), prefix="/auth")
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        response = await c.post("/auth/logout")
+    assert response.headers["location"] == "/goodbye"
+
+
+async def test_logout_without_a_session_is_not_an_error(browser: httpx2.AsyncClient) -> None:
+    """A visitor who is not signed in can call sign-out."""
+    assert (await browser.post("/auth/logout")).status_code == 303
+
+
+async def test_logout_does_not_accept_get(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
+    """A link or an image on another site cannot sign the user out."""
+    await browser.get(await sign_in())
+    assert (await browser.get("/auth/logout")).status_code == 405
+    assert (await browser.get("/me")).status_code == 200
