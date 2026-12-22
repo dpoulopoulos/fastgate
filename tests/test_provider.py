@@ -151,3 +151,8 @@ async def test_jwks_uri_with_an_uppercase_https_scheme_is_accepted(
     """A `jwks_uri` written as `HTTPS://` is still an HTTPS URL."""
     idp.metadata["jwks_uri"] = "HTTPS://idp.example.com/jwks"
     assert await provider.signing_keys() == idp.jwks
+
+
+def test_sign_in_state_lives_for_ten_minutes(provider: Provider) -> None:
+    """The `state`, `nonce`, and PKCE verifier expire soon after the redirect."""
+    assert provider.client.framework.expires_in == 600

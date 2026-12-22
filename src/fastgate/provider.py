@@ -10,6 +10,9 @@ from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOA
 from fastgate.config import ProviderConfig
 
 _CLIENT_NAME = "oidc"
+# How long the user has to sign in at the provider, in seconds. After this
+# time, the saved `state`, `nonce`, and PKCE verifier are not valid.
+_SIGN_IN_STATE_LIFETIME = 600
 # Keys that Authlib adds to its metadata cache. They are not provider metadata.
 _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 
@@ -79,6 +82,7 @@ class Provider:
             issuer=config.issuer,
             client_kwargs=client_kwargs,
         )
+        self.client.framework.expires_in = _SIGN_IN_STATE_LIFETIME
 
     async def metadata(self) -> dict[str, Any]:
         """Return the validated metadata of the provider.
