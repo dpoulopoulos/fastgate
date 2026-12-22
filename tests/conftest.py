@@ -1,13 +1,17 @@
 """Shared fixtures and helpers for the tests."""
 
+import base64
+import json
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx2
 import pytest
+from fastapi import FastAPI
+from starlette.middleware.sessions import SessionMiddleware
 
-from fastgate import Provider, ProviderConfig
+from fastgate import Provider, ProviderConfig, create_router
 
 ISSUER = "https://idp.example.com"
 
@@ -89,3 +93,32 @@ def idp() -> FakeIdP:
 def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provider:
     """Return a provider that talks to the fake OIDC provider."""
     return Provider(make_config(), transport=httpx2.MockTransport(idp.handle))
+
+
+@pytest.fixture
+def app(provider: Provider) -> FastAPI:
+    """Return an application with a cookie session and the fastgate routes."""
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    app.include_router(create_router(provider), prefix="/auth")
+    return app
+
+
+@pytest.fixture
+async def browser(app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return an HTTP client that talks to the application, like a browser."""
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        yield c
+
+
+@pytest.fixture
+def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
+    """Return a function that reads the session that a response saved in its cookie."""
+
+    def _read_session(response: httpx2.Response) -> dict[str, Any]:
+        payload = response.cookies["session"].split(".")[0]
+        session: dict[str, Any] = json.loads(base64.b64decode(payload))
+        return session
+
+    return _read_session
