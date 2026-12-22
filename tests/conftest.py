@@ -6,6 +6,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -227,3 +228,9 @@ def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> Callable[[], Awaitable
         return idp.authorize(response.headers["location"])
 
     return _sign_in
+
+
+@pytest.fixture
+def request_with_session() -> SimpleNamespace:
+    """Return a stand-in for a request that has only an empty session."""
+    return SimpleNamespace(session={})

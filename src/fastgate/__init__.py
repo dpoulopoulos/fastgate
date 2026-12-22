@@ -3,5 +3,6 @@
 from fastgate.config import ProviderConfig
 from fastgate.provider import Provider
 from fastgate.routes import create_router
+from fastgate.user import User
 
-__all__ = ["Provider", "ProviderConfig", "create_router"]
+__all__ = ["Provider", "ProviderConfig", "User", "create_router"]
