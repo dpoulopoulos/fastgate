@@ -2,10 +2,12 @@
 
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -313,3 +315,37 @@ def set_cookie_of() -> Callable[[FastAPI], Awaitable[str]]:
         return header
 
     return _set_cookie_of
+
+
+@pytest.fixture
+def example_app(idp: FakeIdP, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    """Return the application of `examples/app.py`, connected to the fake provider.
+
+    The example reads its settings from the environment, as a real deployment does.
+    """
+    monkeypatch.setenv("FASTGATE_ISSUER", ISSUER)
+    monkeypatch.setenv("FASTGATE_CLIENT_ID", "my-client")
+    monkeypatch.setenv("FASTGATE_CLIENT_SECRET", "my-secret")
+    monkeypatch.setenv("FASTGATE_REDIRECT_URI", "https://app.example.com/auth/callback")
+    monkeypatch.setenv("SESSION_SECRET", "test-secret")
+    monkeypatch.delenv("SESSION_HTTPS_ONLY", raising=False)
+    path = Path(__file__).parent.parent / "examples" / "app.py"
+    spec = importlib.util.spec_from_file_location("example_app", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.provider.client.client_kwargs["transport"] = httpx2.MockTransport(idp.handle)
+    app: FastAPI = module.app
+    return app
+
+
+@pytest.fixture
+async def example_browser(idp: FakeIdP, example_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return a browser that reaches the example application and the fake provider."""
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=example_app),
+        mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)},
+        base_url="https://app.example.com",
+    ) as client:
+        yield client
