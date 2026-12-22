@@ -1,0 +1,58 @@
+# <i class="fa-solid fa-shield-halved"></i> Security
+
+This page tells you what fastgate does to keep the sign-in safe, and what it does not do.
+
+## What fastgate Does for You
+
+fastgate uses the Authorization Code flow of OpenID Connect. [Authlib](https://authlib.org/) does
+the protocol checks.
+
+At sign-in, fastgate:
+
+- Makes a new `state` value, so that only the browser that started a sign-in can finish it.
+- Makes a new `nonce` value, so that an ID token cannot be used a second time.
+- Uses PKCE with `S256`, so that a stolen code is of no use.
+- Keeps these values for 10 minutes only.
+
+At the callback, fastgate:
+
+- Checks the `state`.
+- Exchanges the code for tokens, with the PKCE verifier and the client secret.
+- Validates the ID token: the signature, the issuer, the audience, the expiry time, the issue time,
+  and the `nonce`.
+- Rejects a response with no ID token.
+- Deletes the sign-in values, when the provider returns a code. If the provider returns an error,
+  the values stay in the cookie until they expire.
+
+When fastgate loads the provider metadata, it:
+
+- Checks that the issuer in the metadata is the issuer in your configuration.
+- Refuses signing keys over plain HTTP if the issuer uses HTTPS.
+
+For the session, fastgate:
+
+- Sets the cookie flags `HttpOnly`, `Secure`, and `SameSite=Lax`.
+- Signs the cookie, so that a user cannot change it.
+- Ends each session 8 hours after sign-in.
+- Accepts sign-out only with `POST`.
+
+## What You Must Know
+
+The session lives in a signed cookie. This is simple, and it needs no database. It also has limits:
+
+- **The server cannot end one session.** A stolen cookie works until it expires. To sign out all the
+  users immediately, change the secret key.
+- **The cookie is signed, not encrypted.** The user can read it. For this reason, fastgate stores
+  only the ID, the email, and the name of the user, and no tokens.
+- **fastgate does not keep the tokens of the provider.** You cannot call other APIs for the user
+  with fastgate.
+
+```{warning}
+Always use HTTPS for a deployed application. Without HTTPS, an attacker on the network can read the
+session cookie.
+```
+
+## Report a Problem
+
+If you find a security problem, send an email to dimitris.a.poulopoulos@gmail.com. Do not open a
+public issue.
