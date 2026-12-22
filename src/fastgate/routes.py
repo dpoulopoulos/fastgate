@@ -1,23 +1,25 @@
 """The HTTP routes of fastgate."""
 
-from typing import Any
-
 import httpx2
 from authlib.common.errors import AuthlibBaseError
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import RedirectResponse
 
+from fastgate._session import save_user
 from fastgate.provider import Provider
+from fastgate.user import User
 
 
-def create_router(provider: Provider) -> APIRouter:
+def create_router(provider: Provider, *, after_login: str = "/") -> APIRouter:
     """Return a router with the fastgate routes for one provider.
 
-    The application must have Starlette's `SessionMiddleware`. The sign-in
-    values (`state`, `nonce`, and the PKCE verifier) live in its signed cookie.
+    The application must have a cookie session. Add it with
+    `add_session_middleware`. The sign-in values (`state`, `nonce`, and the
+    PKCE verifier) and the signed-in user live in its signed cookie.
 
     Args:
         provider: The OIDC provider that signs the users in.
+        after_login: The path that the user goes to after sign-in.
 
     Returns:
         A router to include in the application, for example with the prefix `/auth`.
@@ -30,8 +32,8 @@ def create_router(provider: Provider) -> APIRouter:
         return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
 
     @router.get("/callback")
-    async def callback(request: Request) -> dict[str, Any]:
-        """Receive the user back from the provider and return the verified claims.
+    async def callback(request: Request) -> RedirectResponse:
+        """Receive the user back from the provider and sign them in.
 
         Authlib checks the `state`, exchanges the code for tokens with the PKCE
         verifier, and validates the ID token: signature, `iss`, `aud`, `exp`,
@@ -54,7 +56,8 @@ def create_router(provider: Provider) -> APIRouter:
         claims = token.get("userinfo")
         if claims is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
-        return dict(claims)
+        await save_user(request, User.from_claims(claims))
+        return RedirectResponse(after_login, status_code=303)
 
     return router
 
