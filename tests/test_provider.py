@@ -67,6 +67,11 @@ def test_client_gets_the_config(provider: Provider) -> None:
     assert client.client_kwargs["redirect_uri"] == "https://app.example.com/auth/callback"
 
 
+def test_client_uses_pkce_with_s256(provider: Provider) -> None:
+    """The sign-in request carries a PKCE challenge made with SHA-256."""
+    assert provider.client.client_kwargs["code_challenge_method"] == "S256"
+
+
 async def test_metadata_does_not_expose_nested_cache_values(
     idp: FakeIdP, provider: Provider
 ) -> None:
