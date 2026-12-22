@@ -12,7 +12,7 @@ import pytest
 from conftest import OTHER_KEY, FakeIdP
 from fastapi import FastAPI
 
-from fastgate import Provider, create_router
+from fastgate import Provider, add_session_middleware, create_router
 
 pytestmark = pytest.mark.anyio
 
@@ -117,18 +117,36 @@ def error_of(response: httpx2.Response) -> str:
     return error
 
 
-async def test_callback_returns_the_verified_claims(
+async def test_callback_saves_the_user_in_the_session(
+    browser: httpx2.AsyncClient, sign_in: SignIn, read_session: ReadSession
+) -> None:
+    """A valid callback signs the user in, with the claims of the ID token."""
+    response = await browser.get(await sign_in())
+    saved = read_session(response)["user"]
+    assert saved["id"] == "user-1"
+    assert saved["email"] == "ada@example.com"
+    assert saved["name"] == "Ada Lovelace"
+
+
+async def test_callback_redirects_to_the_home_page(
     browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
-    """A valid callback gives the claims of the ID token."""
+    """After sign-in, the user goes to `/` by default."""
     response = await browser.get(await sign_in())
-    assert response.status_code == 200
-    claims = response.json()
-    assert claims["sub"] == "user-1"
-    assert claims["email"] == "ada@example.com"
-    assert claims["name"] == "Ada Lovelace"
-    assert claims["iss"] == "https://idp.example.com"
-    assert claims["aud"] == "my-client"
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+async def test_callback_redirect_can_be_changed(idp: FakeIdP, provider: Provider) -> None:
+    """The application selects where the user goes after sign-in."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret")
+    app.include_router(create_router(provider, after_login="/dashboard"), prefix="/auth")
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        url = idp.authorize((await c.get("/auth/login")).headers["location"])
+        response = await c.get(url)
+    assert response.headers["location"] == "/dashboard"
 
 
 async def test_callback_sends_the_pkce_verifier_and_the_code(
@@ -143,13 +161,20 @@ async def test_callback_sends_the_pkce_verifier_and_the_code(
     assert form["redirect_uri"] == "https://app.example.com/auth/callback"
 
 
-async def test_callback_deletes_the_sign_in_cookie(
-    browser: httpx2.AsyncClient, sign_in: SignIn
+async def test_callback_deletes_the_sign_in_values(
+    browser: httpx2.AsyncClient, sign_in: SignIn, read_session: ReadSession
 ) -> None:
-    """The cookie with the `state`, `nonce`, and verifier is deleted after one use."""
-    url = await sign_in()
-    assert "fastgate_session" in browser.cookies
-    await browser.get(url)
+    """The `state`, `nonce`, and verifier leave the cookie after one use."""
+    response = await browser.get(await sign_in())
+    assert list(read_session(response)) == ["user"]
+
+
+async def test_failed_callback_does_not_sign_the_user_in(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A rejected callback leaves no session."""
+    idp.claims["aud"] = "another-client"
+    await browser.get(await sign_in())
     assert "fastgate_session" not in browser.cookies
 
 
