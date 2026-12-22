@@ -55,10 +55,12 @@ class FakeIdP:
             value `None` removes a field.
         token_requests: The form fields of each token request, in order.
         down: If true, the fake answers each request with the status 503.
+        deny: If true, the user cancels the sign-in at the authorization endpoint.
     """
 
     discovery_url = f"{ISSUER}/.well-known/openid-configuration"
     jwks_url = f"{ISSUER}/jwks"
+    authorize_url = f"{ISSUER}/authorize"
     token_url = f"{ISSUER}/token"
     jwks: dict[str, Any] = {"keys": [SIGNING_KEY.as_dict(private=False)]}
 
@@ -66,7 +68,7 @@ class FakeIdP:
         """Create a fake provider with valid metadata and no calls."""
         self.metadata: dict[str, Any] = {
             "issuer": ISSUER,
-            "authorization_endpoint": f"{ISSUER}/authorize",
+            "authorization_endpoint": self.authorize_url,
             "token_endpoint": self.token_url,
             "jwks_uri": self.jwks_url,
             "id_token_signing_alg_values_supported": ["RS256"],
@@ -77,6 +79,7 @@ class FakeIdP:
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
         self.down = False
+        self.deny = False
         self._codes: dict[str, dict[str, str]] = {}
 
     def authorize(self, authorization_url: str) -> str:
@@ -96,11 +99,13 @@ class FakeIdP:
         return f"{params['redirect_uri']}?{urlencode({'code': code, 'state': params['state']})}"
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
-        """Answer the discovery, the JWKS, and the token requests."""
+        """Answer the discovery, the JWKS, the authorization, and the token requests."""
         url = str(request.url)
         self.calls.append(url)
         if self.down:
             return httpx2.Response(503)
+        if url.split("?")[0] == self.authorize_url:
+            return self._authorize(request)
         if url == self.discovery_url:
             return httpx2.Response(200, json=self.metadata)
         if url == self.jwks_url:
@@ -108,6 +113,16 @@ class FakeIdP:
         if url == self.token_url:
             return self._token(request)
         return httpx2.Response(404)
+
+    def _authorize(self, request: httpx2.Request) -> httpx2.Response:
+        """Send the browser back to the application, as the authorization endpoint does."""
+        params = request.url.params
+        if params.get("response_type") != "code" or "openid" not in params.get("scope", ""):
+            return httpx2.Response(400, json={"error": "invalid_request"})
+        if self.deny:
+            answer = urlencode({"error": "access_denied", "state": params["state"]})
+            return httpx2.Response(302, headers={"location": f"{params['redirect_uri']}?{answer}"})
+        return httpx2.Response(302, headers={"location": self.authorize(str(request.url))})
 
     def _token(self, request: httpx2.Request) -> httpx2.Response:
         """Exchange a code for tokens, as the token endpoint does."""
@@ -195,10 +210,14 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
 
 @pytest.fixture
 def app(provider: Provider) -> FastAPI:
-    """Return an application with a cookie session, the fastgate routes, and a protected route."""
+    """Return an application with the fastgate routes, a home page, and a protected route."""
     app = FastAPI()
     add_session_middleware(app, secret_key="test-secret")
     app.include_router(create_router(provider), prefix="/auth")
+
+    @app.get("/")
+    async def home() -> dict[str, str]:
+        return {"page": "home"}
 
     @app.get("/me")
     async def me(user: Annotated[User, Depends(current_user)]) -> User:
@@ -208,11 +227,39 @@ def app(provider: Provider) -> FastAPI:
 
 
 @pytest.fixture
-async def browser(app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
-    """Return an HTTP client that talks to the application, like a browser."""
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
-        yield c
+def make_browser(idp: FakeIdP, app: FastAPI) -> Callable[[], httpx2.AsyncClient]:
+    """Return a function that makes an HTTP client with its own cookies, like a browser.
+
+    The client reaches the application and the fake provider, so it can follow
+    the redirects of a full sign-in.
+    """
+
+    def _make_browser() -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)},
+            base_url="https://app.example.com",
+        )
+
+    return _make_browser
+
+
+@pytest.fixture
+async def browser(
+    make_browser: Callable[[], httpx2.AsyncClient],
+) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return the browser of the user."""
+    async with make_browser() as client:
+        yield client
+
+
+@pytest.fixture
+async def other_browser(
+    make_browser: Callable[[], httpx2.AsyncClient],
+) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return a second browser, with no cookies of the first one."""
+    async with make_browser() as client:
+        yield client
 
 
 @pytest.fixture
