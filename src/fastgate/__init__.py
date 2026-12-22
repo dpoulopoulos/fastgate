@@ -1,6 +1,5 @@
 """User authentication for FastAPI backends, built on OpenID Connect (OIDC)."""
 
+from fastgate.config import ProviderConfig
 
-def hello() -> str:
-    """Return a greeting from fastgate."""
-    return "Hello from fastgate!"
+__all__ = ["ProviderConfig"]
