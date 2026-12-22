@@ -1,14 +1,19 @@
 """Shared fixtures and helpers for the tests."""
 
 import base64
+import hashlib
 import json
 import os
-from collections.abc import AsyncIterator, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx2
 import pytest
 from fastapi import FastAPI
+from joserfc import jwt
+from joserfc.jwk import RSAKey
 from starlette.middleware.sessions import SessionMiddleware
 
 from fastgate import Provider, ProviderConfig, create_router
@@ -16,40 +21,126 @@ from fastgate import Provider, ProviderConfig, create_router
 ISSUER = "https://idp.example.com"
 
 
+def _new_signing_key(kid: str) -> RSAKey:
+    """Return a new RSA key for ID token signatures."""
+    return RSAKey.generate_key(2048, parameters={"kid": kid, "use": "sig", "alg": "RS256"})
+
+
+# RSA keys are slow to make, so all the tests share these two.
+SIGNING_KEY = _new_signing_key("key-1")
+OTHER_KEY = _new_signing_key("key-1")
+
+
 class FakeIdP:
-    """A fake OIDC provider that counts the requests it receives.
+    """A fake OIDC provider that signs users in and counts the requests it receives.
 
     Attributes:
         discovery_url: The URL of the discovery document.
         jwks_url: The URL of the signing keys.
+        token_url: The URL of the token endpoint.
         jwks: The signing keys that the fake returns.
         metadata: The discovery document that the fake returns. A test can change it.
         calls: The URLs of the requests that the fake received, in order.
+        signing_key: The key that signs the ID tokens. A test can change it.
+        claims: Claims to add to the ID token, or to replace. The value `None`
+            removes a claim.
+        token_response: Fields to add to the token response, or to replace. The
+            value `None` removes a field.
+        token_requests: The form fields of each token request, in order.
+        down: If true, the fake answers each request with the status 503.
     """
 
     discovery_url = f"{ISSUER}/.well-known/openid-configuration"
     jwks_url = f"{ISSUER}/jwks"
-    jwks: dict[str, Any] = {"keys": [{"kty": "oct", "kid": "key-1", "k": "c2VjcmV0"}]}
+    token_url = f"{ISSUER}/token"
+    jwks: dict[str, Any] = {"keys": [SIGNING_KEY.as_dict(private=False)]}
 
     def __init__(self) -> None:
         """Create a fake provider with valid metadata and no calls."""
         self.metadata: dict[str, Any] = {
             "issuer": ISSUER,
             "authorization_endpoint": f"{ISSUER}/authorize",
-            "token_endpoint": f"{ISSUER}/token",
+            "token_endpoint": self.token_url,
             "jwks_uri": self.jwks_url,
+            "id_token_signing_alg_values_supported": ["RS256"],
         }
         self.calls: list[str] = []
+        self.signing_key = SIGNING_KEY
+        self.claims: dict[str, Any] = {}
+        self.token_response: dict[str, Any] = {}
+        self.token_requests: list[dict[str, str]] = []
+        self.down = False
+        self._codes: dict[str, dict[str, str]] = {}
+
+    def authorize(self, authorization_url: str) -> str:
+        """Sign the user in, as the authorization endpoint does.
+
+        Args:
+            authorization_url: The URL that the application sent the user to.
+
+        Returns:
+            The URL that the provider sends the user back to, with a code and the state.
+        """
+        params = {
+            key: values[0] for key, values in parse_qs(urlsplit(authorization_url).query).items()
+        }
+        code = f"code-{len(self._codes) + 1}"
+        self._codes[code] = params
+        return f"{params['redirect_uri']}?{urlencode({'code': code, 'state': params['state']})}"
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
-        """Answer the discovery and the JWKS requests."""
+        """Answer the discovery, the JWKS, and the token requests."""
         url = str(request.url)
         self.calls.append(url)
+        if self.down:
+            return httpx2.Response(503)
         if url == self.discovery_url:
             return httpx2.Response(200, json=self.metadata)
         if url == self.jwks_url:
             return httpx2.Response(200, json=self.jwks)
+        if url == self.token_url:
+            return self._token(request)
         return httpx2.Response(404)
+
+    def _token(self, request: httpx2.Request) -> httpx2.Response:
+        """Exchange a code for tokens, as the token endpoint does."""
+        form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        self.token_requests.append(form)
+        sign_in = self._codes.pop(form.get("code", ""), None)
+        if sign_in is None or not self._pkce_matches(sign_in, form):
+            return httpx2.Response(400, json={"error": "invalid_grant"})
+        now = int(time.time())
+        claims = {
+            "iss": ISSUER,
+            "sub": "user-1",
+            "aud": sign_in["client_id"],
+            "exp": now + 300,
+            "iat": now,
+            "nonce": sign_in["nonce"],
+            "email": "ada@example.com",
+            "name": "Ada Lovelace",
+        }
+        header = {"alg": "RS256", "kid": self.signing_key.kid}
+        response = {
+            "access_token": "access-token-1",
+            "token_type": "Bearer",
+            "expires_in": 300,
+            "id_token": jwt.encode(header, _merge(claims, self.claims), self.signing_key),
+        }
+        return httpx2.Response(200, json=_merge(response, self.token_response))
+
+    @staticmethod
+    def _pkce_matches(sign_in: dict[str, str], form: dict[str, str]) -> bool:
+        """Tell if the verifier in the token request matches the challenge of the sign-in."""
+        digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        return challenge == sign_in["code_challenge"]
+
+
+def _merge(values: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Return `values` with the overrides applied. The override `None` removes a key."""
+    merged = {**values, **overrides}
+    return {key: value for key, value in merged.items() if value is not None}
 
 
 @pytest.fixture
@@ -122,3 +213,17 @@ def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
         return session
 
     return _read_session
+
+
+@pytest.fixture
+def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> Callable[[], Awaitable[str]]:
+    """Return a function that starts a sign-in and returns the callback URL.
+
+    The function calls the sign-in route, then signs the user in at the fake provider.
+    """
+
+    async def _sign_in() -> str:
+        response = await browser.get("/auth/login")
+        return idp.authorize(response.headers["location"])
+
+    return _sign_in
