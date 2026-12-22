@@ -1,7 +1,7 @@
 [project]
 name = "fastgate"
 version = "0.1.0"
-description = "Add your description here"
+description = "User authentication for FastAPI backends, built on OpenID Connect (OIDC)."
 readme = "README.md"
 authors = [
     { name = "Dimitris Poulopoulos", email = "dimitris.a.poulopoulos@gmail.com" }
