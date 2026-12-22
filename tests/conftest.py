@@ -7,16 +7,23 @@ import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx2
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from joserfc import jwt
 from joserfc.jwk import RSAKey
 
-from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
+from fastgate import (
+    Provider,
+    ProviderConfig,
+    User,
+    add_session_middleware,
+    create_router,
+    current_user,
+)
 
 ISSUER = "https://idp.example.com"
 
@@ -188,10 +195,15 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
 
 @pytest.fixture
 def app(provider: Provider) -> FastAPI:
-    """Return an application with a cookie session and the fastgate routes."""
+    """Return an application with a cookie session, the fastgate routes, and a protected route."""
     app = FastAPI()
     add_session_middleware(app, secret_key="test-secret")
     app.include_router(create_router(provider), prefix="/auth")
+
+    @app.get("/me")
+    async def me(user: Annotated[User, Depends(current_user)]) -> User:
+        return user
+
     return app
 
 
