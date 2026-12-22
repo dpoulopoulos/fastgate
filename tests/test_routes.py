@@ -148,9 +148,9 @@ async def test_callback_deletes_the_sign_in_cookie(
 ) -> None:
     """The cookie with the `state`, `nonce`, and verifier is deleted after one use."""
     url = await sign_in()
-    assert "session" in browser.cookies
+    assert "fastgate_session" in browser.cookies
     await browser.get(url)
-    assert "session" not in browser.cookies
+    assert "fastgate_session" not in browser.cookies
 
 
 async def test_callback_cannot_be_used_twice(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
