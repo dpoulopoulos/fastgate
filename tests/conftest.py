@@ -12,12 +12,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from joserfc import jwt
 from joserfc.jwk import RSAKey
-from starlette.middleware.sessions import SessionMiddleware
 
-from fastgate import Provider, ProviderConfig, create_router
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
 ISSUER = "https://idp.example.com"
 
@@ -191,7 +190,7 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
 def app(provider: Provider) -> FastAPI:
     """Return an application with a cookie session and the fastgate routes."""
     app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret")
     app.include_router(create_router(provider), prefix="/auth")
     return app
 
@@ -209,7 +208,7 @@ def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
     """Return a function that reads the session that a response saved in its cookie."""
 
     def _read_session(response: httpx2.Response) -> dict[str, Any]:
-        payload = response.cookies["session"].split(".")[0]
+        payload = response.cookies["fastgate_session"].split(".")[0]
         session: dict[str, Any] = json.loads(base64.b64decode(payload))
         return session
 
@@ -234,3 +233,24 @@ def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> Callable[[], Awaitable
 def request_with_session() -> SimpleNamespace:
     """Return a stand-in for a request that has only an empty session."""
     return SimpleNamespace(session={})
+
+
+@pytest.fixture
+def set_cookie_of() -> Callable[[FastAPI], Awaitable[str]]:
+    """Return a function that gives the `Set-Cookie` header of an application.
+
+    The function adds a route that writes to the session, calls it, and
+    returns the header in lower case.
+    """
+
+    async def _set_cookie_of(app: FastAPI) -> str:
+        @app.get("/write")
+        async def write(request: Request) -> None:
+            request.session["key"] = "value"
+
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+            header: str = (await c.get("/write")).headers["set-cookie"].lower()
+        return header
+
+    return _set_cookie_of
