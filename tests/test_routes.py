@@ -380,6 +380,29 @@ async def test_callback_without_an_id_token_is_rejected(
     assert error_of(response) == "missing_id_token"
 
 
+async def test_callback_does_not_accept_a_userinfo_field_in_place_of_an_id_token(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Only a validated ID token proves who the user is, not a field of the token response."""
+    idp.token_response.update({"id_token": None, "userinfo": {"sub": "someone-else"}})
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "missing_id_token"
+    assert (await browser.get("/me")).status_code == 401
+    assert idp.jwks_url not in idp.calls
+
+
+async def test_callback_ignores_a_userinfo_field_next_to_the_id_token(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The claims of the user come from the ID token only."""
+    idp.token_response["userinfo"] = {"sub": "someone-else", "email": "eve@example.com"}
+    await browser.get(await sign_in())
+    user = (await browser.get("/me")).json()
+    assert user["id"] == "user-1"
+    assert user["email"] == "ada@example.com"
+
+
 async def test_callback_when_the_provider_is_down_is_a_bad_gateway(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:

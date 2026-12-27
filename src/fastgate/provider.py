@@ -25,8 +25,20 @@ class _OIDCApp(StarletteOAuth2App):
 
     It refuses a `jwks_uri` less secure than the issuer. It also refuses a
     discovery document or a JWK set of the wrong shape, before Authlib reads it.
-    It sends the client secret in a way that the provider accepts.
+    It sends the client secret in a way that the provider accepts. It removes
+    a `userinfo` field from the token response.
     """
+
+    async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
+        """Fetch the tokens, then remove the `userinfo` field of the provider.
+
+        Authlib puts the validated claims of the ID token in the key
+        `userinfo`. A provider must not be able to set that key itself, so
+        only a validated ID token can say who the user is.
+        """
+        token = await super().fetch_access_token(*args, **kwargs)
+        token.pop("userinfo", None)
+        return token
 
     def _update_server_metadata(self, metadata: object) -> None:
         """Check that the discovery document is a JSON object, then keep it.
