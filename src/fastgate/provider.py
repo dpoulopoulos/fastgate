@@ -195,6 +195,10 @@ class Provider:
             "scope": " ".join(config.scopes),
             "redirect_uri": config.redirect_uri,
             "code_challenge_method": "S256",
+            # Authlib treats an access token as expired this many seconds
+            # before its end. fastgate uses the token immediately and then
+            # drops it, so a token that lives for a short time is still good.
+            "leeway": 0,
         }
         if transport is not None:
             client_kwargs["transport"] = _SharedTransport(transport)
