@@ -22,14 +22,24 @@ CLAIMS = {
 
 
 def test_user_comes_from_the_id_token_claims() -> None:
-    """The user has the subject, the email, and the name of the ID token."""
+    """The user has the subject, the issuer, the email, and the name of the ID token."""
     user = User.from_claims(CLAIMS)
-    assert user == User(id="user-1", email="ada@example.com", name="Ada Lovelace")
+    assert user == User(
+        id="user-1", issuer="https://idp.example.com", email="ada@example.com", name="Ada Lovelace"
+    )
 
 
 def test_user_email_and_name_are_optional() -> None:
-    """A provider that sends only `sub` still gives a user."""
-    assert User.from_claims({"sub": "user-1"}) == User(id="user-1", email=None, name=None)
+    """An ID token with only the required claims still gives a user."""
+    user = User.from_claims({"iss": "https://idp.example.com", "sub": "user-1"})
+    assert user == User(id="user-1", issuer="https://idp.example.com", email=None, name=None)
+
+
+@pytest.mark.parametrize("issuer", ["", 12345, None])
+def test_user_needs_an_issuer(issuer: object) -> None:
+    """The subject is unique for one provider only, so a user without an issuer is not known."""
+    with pytest.raises(ValidationError):
+        User.from_claims({**CLAIMS, "iss": issuer})
 
 
 @pytest.mark.parametrize(
@@ -73,6 +83,7 @@ async def test_session_holds_only_a_few_claims_and_no_tokens(request_with_sessio
     await save_user(request_with_session, User.from_claims(CLAIMS))
     assert set(request_with_session.session["_fastgate_user"]) == {
         "id",
+        "issuer",
         "email",
         "name",
         "email_verified",
@@ -134,7 +145,16 @@ async def test_session_lifetime_is_eight_hours() -> None:
     assert SESSION_LIFETIME == 8 * 60 * 60
 
 
-@pytest.mark.parametrize("value", ["text", {"id": "user-1"}, {"exp": 4_000_000_000}, None])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "text",
+        {"id": "user-1", "issuer": "https://idp.example.com"},
+        {"exp": 4_000_000_000},
+        {"id": "user-1", "exp": 4_000_000_000},
+        None,
+    ],
+)
 async def test_damaged_session_value_gives_no_user(
     request_with_session: Any, value: object
 ) -> None:
@@ -147,7 +167,11 @@ async def test_user_value_of_the_application_does_not_sign_anybody_in(
     request_with_session: Any,
 ) -> None:
     """The application can use the key `user` for its own data. fastgate does not read it."""
-    request_with_session.session["user"] = {"id": "user-1", "exp": 4_000_000_000}
+    request_with_session.session["user"] = {
+        "id": "user-1",
+        "issuer": "https://idp.example.com",
+        "exp": 4_000_000_000,
+    }
     assert await load_user(request_with_session) is None
 
 
@@ -157,6 +181,7 @@ async def test_session_from_before_email_verified_can_be_loaded(
     """A session that an older fastgate saved has no `email_verified`, and it is still valid."""
     request_with_session.session["_fastgate_user"] = {
         "id": "user-1",
+        "issuer": "https://idp.example.com",
         "email": "ada@example.com",
         "name": "Ada Lovelace",
         "exp": 4_000_000_000,
@@ -173,6 +198,17 @@ async def test_saved_user_keeps_email_verified(request_with_session: Any) -> Non
     loaded = await load_user(request_with_session)
     assert loaded is not None
     assert loaded.email_verified is False
+
+
+async def test_session_without_an_issuer_gives_no_user(request_with_session: Any) -> None:
+    """A session from before the issuer was saved cannot say which provider signed the user in."""
+    request_with_session.session["_fastgate_user"] = {
+        "id": "user-1",
+        "email": "ada@example.com",
+        "name": "Ada Lovelace",
+        "exp": 4_000_000_000,
+    }
+    assert await load_user(request_with_session) is None
 
 
 async def test_cleared_user_cannot_be_loaded(request_with_session: Any) -> None:

@@ -12,6 +12,7 @@ pytestmark = pytest.mark.anyio
 
 ADA = {
     "id": "user-1",
+    "issuer": "https://idp.example.com",
     "email": "ada@example.com",
     "name": "Ada Lovelace",
     "email_verified": None,

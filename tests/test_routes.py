@@ -597,6 +597,7 @@ async def test_successful_sign_in_is_not_logged(
 
 ADA = {
     "id": "user-1",
+    "issuer": "https://idp.example.com",
     "email": "ada@example.com",
     "name": "Ada Lovelace",
     "email_verified": None,

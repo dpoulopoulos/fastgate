@@ -37,6 +37,7 @@ async def test_example_full_flow(example_browser: httpx2.AsyncClient) -> None:
     response = await example_browser.get("/me")
     assert response.json() == {
         "id": "user-1",
+        "issuer": "https://idp.example.com",
         "email": "ada@example.com",
         "name": "Ada Lovelace",
         "email_verified": None,
