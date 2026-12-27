@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx2
+from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
 
 from fastgate.config import ProviderConfig
@@ -25,6 +26,22 @@ _TOKEN_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 _ENDPOINTS = ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri")
 # The endpoints that a sign-in cannot work without. The UserInfo endpoint is optional.
 _REQUIRED_ENDPOINTS = ("authorization_endpoint", "token_endpoint", "jwks_uri")
+
+# What a call to the provider can raise. All but the first two come from an
+# answer that fastgate cannot use, for example a page that is not JSON, a URL
+# with a wrong port, or a number in the place of a text. They are general, so
+# catch them only around a call to the provider. The log record has the
+# traceback, so an error in fastgate itself stays visible.
+PROVIDER_ERRORS = (
+    AuthlibBaseError,
+    httpx2.HTTPError,
+    httpx2.InvalidURL,
+    ValueError,
+    KeyError,
+    RuntimeError,
+    TypeError,
+    AttributeError,
+)
 
 
 class _OIDCApp(StarletteOAuth2App):

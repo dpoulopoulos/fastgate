@@ -11,26 +11,10 @@ from pydantic import ValidationError
 from starlette.responses import RedirectResponse
 
 from fastgate._session import ISSUER_ATTRIBUTE, clear_user, configured_issuers, save_user
-from fastgate.provider import Provider
+from fastgate.provider import PROVIDER_ERRORS, Provider
 from fastgate.user import User
 
 _logger = logging.getLogger("fastgate")
-
-# What a call to the provider can raise. All but the first two come from an
-# answer that fastgate cannot use, for example a page that is not JSON, a URL
-# with a wrong port, or a number in the place of a text. They are general, so
-# catch them only around a call to the provider. The log record has the
-# traceback, so an error in fastgate itself stays visible.
-_PROVIDER_ERRORS = (
-    AuthlibBaseError,
-    httpx2.HTTPError,
-    httpx2.InvalidURL,
-    ValueError,
-    KeyError,
-    RuntimeError,
-    TypeError,
-    AttributeError,
-)
 
 # The claim of the user that each scope gives. See OpenID Connect Core, section 5.4.
 _SCOPE_CLAIMS = {"email": "email", "profile": "name"}
@@ -72,7 +56,7 @@ def create_router(
             )
         try:
             return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
-        except _PROVIDER_ERRORS as error:
+        except PROVIDER_ERRORS as error:
             # Wrong metadata is not the fault of the user, so the status is not 400.
             raise _provider_failure(error, authlib_status=502) from error
 
@@ -94,13 +78,13 @@ def create_router(
         """
         try:
             token = await provider.client.authorize_access_token(request)
-        except _PROVIDER_ERRORS as error:
+        except PROVIDER_ERRORS as error:
             raise _provider_failure(error, authlib_status=400) from error
         if token.get("userinfo") is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
         try:
             claims = await _with_userinfo_claims(provider, token)
-        except _PROVIDER_ERRORS as error:
+        except PROVIDER_ERRORS as error:
             raise _provider_failure(error, authlib_status=400) from error
         try:
             user = User.from_claims(claims)
@@ -161,7 +145,7 @@ def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException
     """Return the HTTP error for a failed call to the provider.
 
     Args:
-        error: One of `_PROVIDER_ERRORS`.
+        error: One of `PROVIDER_ERRORS`.
         authlib_status: The status for an error that Authlib reports.
     """
     if isinstance(error, AuthlibBaseError):
