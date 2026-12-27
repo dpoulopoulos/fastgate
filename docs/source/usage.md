@@ -109,7 +109,8 @@ router = create_router(provider, after_login="/dashboard", after_logout="/goodby
 
 ## Errors
 
-If the sign-in fails, the callback route does not sign the user in. It answers with a status and an
+If the sign-in fails, the callback route does not sign the user in. If the sign-in cannot start, the
+sign-in route does not send the user to the provider. The two routes answer with a status and an
 error code in JSON:
 
 ```json
@@ -118,10 +119,10 @@ error code in JSON:
 
 | Status | When |
 | --- | --- |
-| `400` | A security check failed, or the provider reported an error. |
-| `502` | fastgate could not reach the provider. |
+| `400` | A security check failed, or the provider reported an error. Only the callback route answers with this status. |
+| `502` | fastgate could not reach the provider, or the provider sent an answer that is not usable. |
 
-Here are some error codes that you can see:
+Here are some error codes that you can see from the callback route:
 
 | Error code | Meaning |
 | --- | --- |
@@ -129,7 +130,21 @@ Here are some error codes that you can see:
 | `mismatching_state` | The callback does not belong to a sign-in that this browser started. |
 | `invalid_grant` | The provider did not accept the code. |
 | `bad_signature` | The ID token was not signed by the provider. |
-| `invalid_claim` | A value in the ID token is wrong, for example the issuer or the audience. |
+| `invalid_claim` | A value in the ID token is wrong, for example the issuer, the audience, or a claim that is not text. |
 | `expired_token` | The ID token is too old. |
 | `missing_id_token` | The provider did not return an ID token. |
+
+The two routes can answer with these error codes. The status is `502`:
+
+| Error code | Meaning |
+| --- | --- |
 | `provider_unavailable` | A request to the provider failed. |
+| `invalid_provider_response` | The provider sent an answer that fastgate cannot read, for example a page that is not JSON. |
+
+The sign-in route can also answer with these error codes. The status is `502`, because the user did
+not cause the error:
+
+| Error code | Meaning |
+| --- | --- |
+| `mismatching_issuer` | The issuer in the provider metadata is not the issuer in your configuration. |
+| `insecure_jwks_uri` | The issuer uses HTTPS, but the URL of its signing keys does not. |
