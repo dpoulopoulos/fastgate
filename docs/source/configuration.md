@@ -72,14 +72,16 @@ print it.
 `add_session_middleware` adds the cookie that keeps the user signed in.
 
 ```python
+import os
+
 from fastgate import add_session_middleware
 
-add_session_middleware(app, secret_key="a-long-random-text")
+add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 ```
 
 | Argument | Default | Description |
 | --- | --- | --- |
-| `secret_key` | (required) | The key that signs the cookie. Keep it secret. |
+| `secret_key` | (required) | The key that signs the cookie. It must have 32 or more characters. Keep it secret. |
 | `max_age` | `28800` (8 hours) | The lifetime of the cookie, in seconds, from the sign-in. Later requests do not make it longer. |
 | `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. |
 
@@ -89,6 +91,14 @@ Some things to know about the session:
 - The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
+
+The secret key is the only protection of the session. A person who knows it can make a valid session
+for each user. For this reason, `add_session_middleware` raises a `ValueError` if the key has fewer
+than 32 characters. Make a key with this command:
+
+```console
+user:~$ python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
 
 ### Your Own Session Values
 

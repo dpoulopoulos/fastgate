@@ -65,7 +65,7 @@ fastgate reads the provider settings from environment variables.
     SESSION_SECRET=<a-long-random-text>
     ```
 
-1. Make a value for `SESSION_SECRET`:
+1. Make a value for `SESSION_SECRET`. fastgate refuses a key with fewer than 32 characters:
 
     ```console
     user:~$ python -c "import secrets; print(secrets.token_urlsafe(32))"

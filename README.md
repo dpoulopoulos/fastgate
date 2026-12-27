@@ -40,6 +40,12 @@ provider with the callback URL `http://localhost:8000/auth/callback`.
    SESSION_SECRET=<a-long-random-text>
    ```
 
+   `SESSION_SECRET` must have 32 or more characters. Make a value with this command:
+
+   ```console
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
 3. Add fastgate to your application, in a file with the name `main.py`:
 
    ```python

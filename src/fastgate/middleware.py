@@ -6,6 +6,10 @@ from starlette.middleware.sessions import SessionMiddleware
 from fastgate._session import SESSION_LIFETIME
 
 SESSION_COOKIE = "fastgate_session"
+# The shortest secret key that fastgate accepts, in characters. A visitor
+# gets a signed cookie from the sign-in route, and can test guesses of a
+# short key against it offline.
+_MIN_SECRET_KEY_LENGTH = 32
 
 
 def add_session_middleware(
@@ -25,8 +29,8 @@ def add_session_middleware(
 
     Args:
         app: The application.
-        secret_key: The key that signs the cookie. Keep it secret. A new key
-            signs out all the users.
+        secret_key: The key that signs the cookie, with 32 or more characters.
+            Keep it secret. A new key signs out all the users.
         max_age: The lifetime of the cookie, in seconds, from the sign-in.
             Later requests do not make it longer. The session ends at most
             8 hours after sign-in, also when `max_age` is longer.
@@ -34,11 +38,14 @@ def add_session_middleware(
             development on plain HTTP.
 
     Raises:
-        ValueError: If `secret_key` is empty.
+        ValueError: If `secret_key` has fewer than 32 characters.
         RuntimeError: If the application already has a `SessionMiddleware`.
     """
-    if not secret_key:
-        raise ValueError("secret_key must not be empty")
+    if len(secret_key) < _MIN_SECRET_KEY_LENGTH:
+        raise ValueError(
+            f"secret_key must have {_MIN_SECRET_KEY_LENGTH} or more characters. Make one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+        )
     if any(_is_session_middleware(middleware.cls) for middleware in app.user_middleware):
         raise RuntimeError(
             "The application already has a SessionMiddleware. Starlette has only one session "
