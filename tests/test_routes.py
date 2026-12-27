@@ -185,7 +185,7 @@ async def test_callback_saves_the_user_in_the_session(
 ) -> None:
     """A valid callback signs the user in, with the claims of the ID token."""
     response = await browser.get(await sign_in())
-    saved = read_session(response)["user"]
+    saved = read_session(response)["_fastgate_user"]
     assert saved["id"] == "user-1"
     assert saved["email"] == "ada@example.com"
     assert saved["name"] == "Ada Lovelace"
@@ -229,7 +229,7 @@ async def test_callback_deletes_the_sign_in_values(
 ) -> None:
     """The `state`, `nonce`, and verifier leave the cookie after one use."""
     response = await browser.get(await sign_in())
-    assert list(read_session(response)) == ["user"]
+    assert list(read_session(response)) == ["_fastgate_user"]
 
 
 async def test_failed_callback_does_not_sign_the_user_in(

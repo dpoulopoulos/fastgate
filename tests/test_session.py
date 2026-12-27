@@ -48,14 +48,14 @@ async def test_saved_user_can_be_loaded(request_with_session: Any) -> None:
 async def test_session_holds_only_a_few_claims_and_no_tokens(request_with_session: Any) -> None:
     """The cookie is readable, so it holds only the ID, the email, the name, and the expiry."""
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    assert set(request_with_session.session["user"]) == {"id", "email", "name", "exp"}
+    assert set(request_with_session.session["_fastgate_user"]) == {"id", "email", "name", "exp"}
 
 
 async def test_save_user_removes_the_old_session_values(request_with_session: Any) -> None:
     """A new sign-in starts with a clean session."""
     request_with_session.session["leftover"] = "value"
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    assert list(request_with_session.session) == ["user"]
+    assert list(request_with_session.session) == ["_fastgate_user"]
 
 
 async def test_save_user_keeps_the_other_sign_ins_in_progress(request_with_session: Any) -> None:
@@ -63,7 +63,7 @@ async def test_save_user_keeps_the_other_sign_ins_in_progress(request_with_sessi
     request_with_session.session["_state_oidc_abc"] = {"data": {"nonce": "n-2"}, "exp": 1}
     request_with_session.session["_state_other_abc"] = "value"
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    assert set(request_with_session.session) == {"_state_oidc_abc", "user"}
+    assert set(request_with_session.session) == {"_state_oidc_abc", "_fastgate_user"}
 
 
 async def test_no_user_without_a_sign_in(request_with_session: Any) -> None:
@@ -76,7 +76,7 @@ async def test_user_expires_after_the_session_lifetime(
 ) -> None:
     """The session ends after a fixed time, also when the user stays active."""
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    saved_at = request_with_session.session["user"]["exp"] - SESSION_LIFETIME
+    saved_at = request_with_session.session["_fastgate_user"]["exp"] - SESSION_LIFETIME
     monkeypatch.setattr("time.time", lambda: saved_at + SESSION_LIFETIME + 1)
     assert await load_user(request_with_session) is None
 
@@ -91,7 +91,15 @@ async def test_damaged_session_value_gives_no_user(
     request_with_session: Any, value: object
 ) -> None:
     """A session value with the wrong shape does not sign anybody in."""
-    request_with_session.session["user"] = value
+    request_with_session.session["_fastgate_user"] = value
+    assert await load_user(request_with_session) is None
+
+
+async def test_user_value_of_the_application_does_not_sign_anybody_in(
+    request_with_session: Any,
+) -> None:
+    """The application can use the key `user` for its own data. fastgate does not read it."""
+    request_with_session.session["user"] = {"id": "user-1", "exp": 4_000_000_000}
     assert await load_user(request_with_session) is None
 
 

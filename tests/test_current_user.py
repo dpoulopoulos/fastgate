@@ -40,7 +40,7 @@ async def test_protected_route_responds_401_with_a_forged_cookie(
     browser: httpx2.AsyncClient,
 ) -> None:
     """A cookie without a valid signature does not sign anybody in."""
-    payload = base64.b64encode(b'{"user": {"id": "user-1", "exp": 4000000000}}').decode()
+    payload = base64.b64encode(b'{"_fastgate_user": {"id": "user-1", "exp": 4000000000}}').decode()
     forged = f"{payload}.aaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbb"
     browser.cookies.set("fastgate_session", forged)
     assert (await browser.get("/me")).status_code == 401
