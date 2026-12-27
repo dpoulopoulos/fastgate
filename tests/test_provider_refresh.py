@@ -213,3 +213,80 @@ async def test_keys_that_the_refresh_did_not_get_are_fetched_after_one_minute(
     del idp.responses[idp.jwks_url]
     clock.advance(60)
     assert await provider.signing_keys() == idp.jwks
+
+
+KEY_CHANGES = pytest.mark.parametrize(
+    ("old_key", "new_key"),
+    [(NO_KID_KEY, OTHER_NO_KID_KEY), (SIGNING_KEY, OTHER_KEY)],
+    ids=["no key ID", "same key ID"],
+)
+
+
+@KEY_CHANGES
+async def test_sign_in_works_one_minute_after_a_key_change_that_no_key_id_shows(
+    old_key: RSAKey,
+    new_key: RSAKey,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+) -> None:
+    """A wrong signature makes fastgate fetch the keys again and check one more time."""
+    idp.use_key(old_key)
+    assert (await browser.get(await sign_in())).status_code == 303
+    idp.use_key(new_key)
+    clock.advance(60)
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert idp.calls.count(idp.jwks_url) == 2
+
+
+@KEY_CHANGES
+async def test_keys_are_not_fetched_again_before_one_minute(
+    old_key: RSAKey,
+    new_key: RSAKey,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+) -> None:
+    """Wrong signatures cannot make fastgate send a keys request for each sign-in."""
+    idp.use_key(old_key)
+    assert (await browser.get(await sign_in())).status_code == 303
+    idp.use_key(new_key)
+    clock.advance(59)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert response.json()["detail"]["error"] == "bad_signature"
+    assert idp.calls.count(idp.jwks_url) == 1
+
+
+async def test_token_with_a_key_of_another_person_is_refused_after_the_second_fetch(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """The new fetch gives the same keys, so the wrong signature stays wrong."""
+    assert (await browser.get(await sign_in())).status_code == 303
+    await browser.post("/auth/logout")
+    clock.advance(60)
+    idp.signing_key = OTHER_KEY
+    for _ in range(2):
+        response = await browser.get(await sign_in())
+        assert response.status_code == 400
+        assert response.json()["detail"]["error"] == "bad_signature"
+    assert idp.calls.count(idp.jwks_url) == 2
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_keys_request_that_fails_after_a_wrong_signature_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """Without the new keys, fastgate cannot tell if the signature is wrong."""
+    assert (await browser.get(await sign_in())).status_code == 303
+    await browser.post("/auth/logout")
+    idp.use_key(OTHER_KEY)
+    idp.responses[idp.jwks_url] = httpx2.Response(503)
+    clock.advance(60)
+    statuses = [(await browser.get(await sign_in())).status_code for _ in range(2)]
+    # The second sign-in is inside the minute, so fastgate does not fetch again.
+    assert statuses == [502, 400]
+    assert idp.calls.count(idp.jwks_url) == 2
+    assert (await browser.get("/me")).status_code == 401
