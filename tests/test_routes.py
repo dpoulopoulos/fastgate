@@ -226,7 +226,7 @@ async def test_callback_redirects_to_the_home_page(
 async def test_callback_redirect_can_be_changed(idp: FakeIdP, provider: Provider) -> None:
     """The application selects where the user goes after sign-in."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     app.include_router(create_router(provider, after_login="/dashboard"), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -656,7 +656,7 @@ async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requeste
     idp.claims.update(email=None, name=None)
     provider = Provider(make_config(scopes=("openid",)), transport=httpx2.MockTransport(idp.handle))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     app.include_router(create_router(provider), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -756,7 +756,7 @@ async def test_logout_redirects_to_the_home_page(
 async def test_logout_redirect_can_be_changed(provider: Provider) -> None:
     """The application selects where the user goes after sign-out."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     app.include_router(create_router(provider, after_logout="/goodbye"), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:

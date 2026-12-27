@@ -238,7 +238,7 @@ async def test_two_sign_ins_can_share_one_transport(
     """A second user who opens the sign-in route does not break the sign-in of the first."""
     provider = Provider(make_config(), transport=ClosableTransport(idp))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     app.include_router(create_router(provider), prefix="/auth")
 
     def browser() -> httpx2.AsyncClient:

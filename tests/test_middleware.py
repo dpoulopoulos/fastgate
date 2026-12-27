@@ -19,7 +19,7 @@ SignIn = Callable[[], Awaitable[str]]
 async def test_session_cookie_has_safe_defaults(set_cookie_of: SetCookieOf) -> None:
     """The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     cookie = await set_cookie_of(app)
     assert "httponly" in cookie
     assert "secure" in cookie
@@ -29,28 +29,32 @@ async def test_session_cookie_has_safe_defaults(set_cookie_of: SetCookieOf) -> N
 async def test_session_cookie_lives_for_eight_hours_by_default(set_cookie_of: SetCookieOf) -> None:
     """The cookie lifetime is the session lifetime."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     assert "max-age=28800" in await set_cookie_of(app)
 
 
 async def test_session_cookie_has_its_own_name(set_cookie_of: SetCookieOf) -> None:
     """The cookie has the name that the documentation gives."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     assert (await set_cookie_of(app)).startswith("fastgate_session=")
 
 
 async def test_secure_flag_can_be_off_for_local_development(set_cookie_of: SetCookieOf) -> None:
     """A local application on plain HTTP can turn the `Secure` flag off."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret", https_only=False)
+    add_session_middleware(
+        app, secret_key="test-secret-key-with-more-than-32-characters", https_only=False
+    )
     assert "secure" not in await set_cookie_of(app)
 
 
 async def test_cookie_lifetime_can_be_shorter(set_cookie_of: SetCookieOf) -> None:
     """The application can make the cookie live for a shorter time."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret", max_age=900)
+    add_session_middleware(
+        app, secret_key="test-secret-key-with-more-than-32-characters", max_age=900
+    )
     assert "max-age=900" in await set_cookie_of(app)
 
 
@@ -75,19 +79,19 @@ def test_second_session_middleware_is_rejected() -> None:
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="app-secret")
     with pytest.raises(RuntimeError, match="already has a SessionMiddleware"):
-        add_session_middleware(app, secret_key="test-secret")
+        add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
 
 
 def test_session_middleware_cannot_be_added_twice() -> None:
     """A second call is the same mistake as a second middleware."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     with pytest.raises(RuntimeError, match="already has a SessionMiddleware"):
-        add_session_middleware(app, secret_key="test-secret")
+        add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
 
 
 def test_another_middleware_is_not_a_problem() -> None:
     """Only a second session middleware is refused."""
     app = FastAPI()
     app.add_middleware(GZipMiddleware)
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")

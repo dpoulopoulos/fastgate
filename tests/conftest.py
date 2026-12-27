@@ -240,7 +240,7 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
 def app(provider: Provider) -> FastAPI:
     """Return an application with the fastgate routes, a home page, and a protected route."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret")
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/")
@@ -353,7 +353,7 @@ def example_app(idp: FakeIdP, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     monkeypatch.setenv("FASTGATE_CLIENT_ID", "my-client")
     monkeypatch.setenv("FASTGATE_CLIENT_SECRET", "my-secret")
     monkeypatch.setenv("FASTGATE_REDIRECT_URI", "https://app.example.com/auth/callback")
-    monkeypatch.setenv("SESSION_SECRET", "test-secret")
+    monkeypatch.setenv("SESSION_SECRET", "test-secret-key-with-more-than-32-characters")
     monkeypatch.delenv("SESSION_HTTPS_ONLY", raising=False)
     path = Path(__file__).parent.parent / "examples" / "app.py"
     spec = importlib.util.spec_from_file_location("example_app", path)
