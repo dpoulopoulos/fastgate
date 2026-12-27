@@ -6,6 +6,7 @@ cookie later without a change to the public API. The functions are `async`
 for that reason: a database lookup must wait, and a cookie read does not.
 """
 
+import secrets
 import time
 from collections.abc import Iterable, Iterator
 
@@ -24,6 +25,10 @@ MAX_AGE_SCOPE_KEY = "fastgate.max_age"
 # Where the session middleware of fastgate puts its idle timeout, in the ASGI
 # scope of each request. Without an idle timeout, the key is not there.
 IDLE_TIMEOUT_SCOPE_KEY = "fastgate.idle_timeout"
+# Where the session middleware of fastgate puts the time of the last request
+# of each session that it could prove, in the ASGI scope of each request. The
+# value is a dictionary from the session ID to the time. See `save_user`.
+ACTIVITY_SCOPE_KEY = "fastgate.activity"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
@@ -35,9 +40,9 @@ ISSUER_ATTRIBUTE = "_fastgate_issuer"
 # that a value of the application, for example `user`, does not collide.
 _KEY = "_fastgate_user"
 # The values that fastgate saves with the user: the end of the session, and
-# the time of the last request. They are not fields of `User`.
+# with an idle timeout the ID of the session. They are not fields of `User`.
 _EXPIRES_AT = "exp"
-_LAST_SEEN = "seen"
+_SESSION_ID = "sid"
 # The start of the keys where Authlib keeps the values of a sign-in in
 # progress, for a client with a name that starts with `oidc_`. See
 # `fastgate.provider`.
@@ -52,20 +57,27 @@ async def save_user(request: Request, user: User) -> None:
     that is too old.
 
     The cookie is signed but not encrypted. Thus it holds only the fields of
-    `User`, the expiry time, and the time of the last request, and no tokens.
+    `User`, the expiry time, and the ID of the session, and no tokens.
 
     The expiry time is fixed here, at sign-in. Starlette counts the `max_age`
     of the cookie from the last time that it sent the cookie, and it sends
     the cookie again after each change to the session. Thus `max_age` alone
     does not end the session on time.
 
-    With an idle timeout, the sign-in is the first activity of the user.
+    With an idle timeout, the sign-in is the first activity of the user. The
+    time of the last request is not in the session. The session middleware
+    keeps it in a second cookie, with the ID of the session. Thus an answer to
+    a signed-in user does not send the session again, and a late answer
+    cannot put an old session back. The ID is new at each sign-in, so the
+    time of one session does not count for another one.
     """
     _remove_values(request.session)
     now = int(time.time())
     saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
     if _idle_timeout(request.scope) is not None:
-        saved[_LAST_SEEN] = now
+        session_id = secrets.token_hex(16)
+        saved[_SESSION_ID] = session_id
+        request.scope.setdefault(ACTIVITY_SCOPE_KEY, {})[session_id] = now
     request.session[_KEY] = saved
 
 
@@ -93,9 +105,9 @@ def _idle_timeout(scope: Scope) -> int | None:
 def _is_live(saved: dict[str, object], scope: Scope) -> bool:
     """Tell if a saved session is before its fixed end, and inside the idle timeout.
 
-    With an idle timeout, a session without the time of the last request is
-    not live. It comes from a sign-in before the idle timeout was set, so it
-    cannot show that the user is active.
+    With an idle timeout, a session is live only if the request proved the
+    time of its last request. A session from before the idle timeout was set
+    has no ID, so it cannot prove that the user is active.
     """
     now = time.time()
     expires_at = saved.get(_EXPIRES_AT)
@@ -104,25 +116,29 @@ def _is_live(saved: dict[str, object], scope: Scope) -> bool:
     idle_timeout = _idle_timeout(scope)
     if idle_timeout is None:
         return True
-    last_seen = saved.get(_LAST_SEEN)
+    activity = scope.get(ACTIVITY_SCOPE_KEY)
+    last_seen = activity.get(saved.get(_SESSION_ID)) if isinstance(activity, dict) else None
     return isinstance(last_seen, int) and last_seen + idle_timeout >= now
 
 
-def record_activity(scope: Scope) -> None:
-    """Save the time of this request in the session of a signed-in user.
+def session_id(scope: Scope) -> str | None:
+    """Return the ID of the session of the user, also if the session ended.
 
-    The session middleware calls this for each request, if the application
-    has an idle timeout. A session that ended does not start again. The
-    fixed end of the session does not move.
+    Only a session from a sign-in with an idle timeout has an ID.
     """
     session = scope.get("session")
-    if _idle_timeout(scope) is None or not isinstance(session, dict):
-        return
-    saved = session.get(_KEY)
-    if isinstance(saved, dict) and _is_live(saved, scope):
-        # A new value, and not a change in place, so that Starlette sees the
-        # change and sends the cookie again.
-        session[_KEY] = {**saved, _LAST_SEEN: int(time.time())}
+    saved = session.get(_KEY) if isinstance(session, dict) else None
+    value = saved.get(_SESSION_ID) if isinstance(saved, dict) else None
+    # The ID is a part of a cookie name, so it must have only letters and digits.
+    return value if isinstance(value, str) and value.isalnum() else None
+
+
+def live_session_id(scope: Scope) -> str | None:
+    """Return the ID of the session of the user, or `None` if nobody is signed in now."""
+    session = scope.get("session")
+    if not isinstance(session, dict) or _valid_user(session.get(_KEY), scope) is None:
+        return None
+    return session_id(scope)
 
 
 def end_invalid_session(scope: Scope) -> None:
@@ -164,7 +180,7 @@ def _valid_user(saved: object, scope: Scope) -> User | None:
     """Return the user of a saved session, or `None` if the session is not valid."""
     if not isinstance(saved, dict) or not _is_live(saved, scope):
         return None
-    fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _LAST_SEEN)}
+    fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _SESSION_ID)}
     try:
         user = User.model_validate(fields)
     except ValidationError:

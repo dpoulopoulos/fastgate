@@ -1,11 +1,13 @@
 """Tests for the idle timeout of the session, with a clock that the tests control."""
 
+import base64
+import json
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import Clock
+from conftest import Clock, FakeIdP
 from fastapi import Depends, FastAPI
 
 from fastgate import Provider, User, add_session_middleware, create_router, current_user
@@ -112,13 +114,130 @@ async def test_new_sign_in_after_the_idle_timeout_works(
     assert (await browser.get("/me")).status_code == 200
 
 
-async def test_request_of_a_signed_in_user_sends_the_cookie_again(
+def activity_cookies(browser: httpx2.AsyncClient) -> dict[str, str]:
+    """Return the cookies of the browser that hold the time of the last request."""
+    return {
+        cookie.name: cookie.value or ""
+        for cookie in browser.cookies.jar
+        if cookie.name.startswith("fastgate_activity_")
+    }
+
+
+async def test_answer_to_a_signed_in_user_does_not_send_the_session_again(
     browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
 ) -> None:
-    """The time of the last request is in the cookie, so each answer has a new cookie."""
+    """Only the time of the last request goes back, so a late answer cannot undo a sign-out."""
     await browser.get(await sign_in())
     clock.advance(60)
-    assert "set-cookie" in (await browser.get("/me")).headers
+    cookies = (await browser.get("/me")).headers.get_list("set-cookie")
+    assert len(cookies) == 1
+    assert cookies[0].startswith("fastgate_activity_")
+
+
+async def test_activity_cookie_has_safe_attributes(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The second cookie is as closed as the session cookie, and lives for the idle timeout."""
+    await browser.get(await sign_in())
+    cookie = (await browser.get("/me")).headers["set-cookie"].lower()
+    assert "httponly" in cookie
+    assert "secure" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+    assert f"max-age={IDLE_TIMEOUT}" in cookie
+
+
+async def test_activity_cookie_holds_no_user(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
+    """The second cookie has only the ID of the session and a time."""
+    await browser.get(await sign_in())
+    ((name, value),) = activity_cookies(browser).items()
+    payload = value.split(".")[0]
+    content = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    assert set(content) == {"sid", "seen"}
+    assert name == f"fastgate_activity_{content['sid']}"
+
+
+async def test_session_cookie_alone_does_not_sign_the_user_in(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Without the proof of the last request, the session is not live."""
+    await browser.get(await sign_in())
+    (name,) = activity_cookies(browser)
+    browser.cookies.delete(name)
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_changed_activity_cookie_does_not_sign_the_user_in(
+    browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """A person cannot write a newer time, because the cookie is signed."""
+    await browser.get(await sign_in())
+    ((name, value),) = activity_cookies(browser).items()
+    payload = {"sid": name.removeprefix("fastgate_activity_"), "seen": 4_000_000_000}
+    forged = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    browser.cookies.delete(name)
+    browser.cookies.set(name, f"{forged}.{value.split('.')[1]}", domain="app.example.com")
+    clock.advance(IDLE_TIMEOUT + 1)
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_activity_of_another_session_does_not_count(
+    browser: httpx2.AsyncClient, other_browser: httpx2.AsyncClient, idp: FakeIdP, clock: Clock
+) -> None:
+    """A fresh time from a different sign-in cannot keep an idle session open."""
+    response = await browser.get("/auth/login")
+    await browser.get(idp.authorize(response.headers["location"]))
+    (name,) = activity_cookies(browser)
+    clock.advance(IDLE_TIMEOUT + 1)
+    response = await other_browser.get("/auth/login")
+    await other_browser.get(idp.authorize(response.headers["location"]))
+    (fresh_value,) = activity_cookies(other_browser).values()
+    browser.cookies.delete(name)
+    browser.cookies.set(name, fresh_value, domain="app.example.com")
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_session_cookie_is_not_an_activity_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The two cookies have different signatures, so one cannot stand in for the other."""
+    await browser.get(await sign_in())
+    (name,) = activity_cookies(browser)
+    session_value = browser.cookies["fastgate_session"]
+    browser.cookies.delete(name)
+    browser.cookies.set(name, session_value, domain="app.example.com")
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_sign_out_deletes_the_activity_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """No cookie of the session stays in the browser after a sign-out."""
+    await browser.get(await sign_in())
+    await browser.post("/auth/logout")
+    assert activity_cookies(browser) == {}
+
+
+async def test_new_sign_in_deletes_the_activity_cookie_of_the_old_session(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Each sign-in has its own cookie, and the browser keeps only the newest one."""
+    await browser.get(await sign_in())
+    (first,) = activity_cookies(browser)
+    await browser.get(await sign_in())
+    (second,) = activity_cookies(browser)
+    assert second != first
+
+
+async def test_end_of_the_idle_timeout_deletes_the_activity_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """The first request after the idle timeout removes the two cookies."""
+    await browser.get(await sign_in())
+    clock.advance(IDLE_TIMEOUT + 1)
+    await browser.get("/")
+    assert activity_cookies(browser) == {}
+    assert "fastgate_session" not in browser.cookies
 
 
 async def test_visitor_who_is_not_signed_in_gets_no_cookie(browser: httpx2.AsyncClient) -> None:
