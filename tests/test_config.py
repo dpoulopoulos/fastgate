@@ -86,3 +86,51 @@ def test_required_fields_cannot_be_empty(field: str, make_config: MakeConfig) ->
     """An empty required field is a configuration error."""
     with pytest.raises(ValidationError, match=field):
         make_config(**{field: ""})
+
+
+SECRET = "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34"
+REQUIRED_VARIABLES = {
+    "FASTGATE_ISSUER": "https://idp.example.com",
+    "FASTGATE_CLIENT_ID": "my-client",
+    "FASTGATE_CLIENT_SECRET": SECRET,
+    "FASTGATE_REDIRECT_URI": "https://app.example.com/auth/callback",
+}
+
+
+def error_text(error: ValidationError) -> str:
+    """Return all the text of a validation error that can go to a log."""
+    return f"{error}\n{error!r}\n{error.errors()}\n{error.json()}"
+
+
+@pytest.mark.parametrize(
+    "missing", [n for n in REQUIRED_VARIABLES if n != "FASTGATE_CLIENT_SECRET"]
+)
+def test_error_for_a_missing_variable_hides_the_client_secret(
+    missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing setting stops the application, and the error goes to a log that many can read."""
+    for name, value in REQUIRED_VARIABLES.items():
+        if name != missing:
+            monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as error:
+        ProviderConfig()  # type: ignore[call-arg]
+    assert missing.removeprefix("FASTGATE_").lower() in str(error.value)
+    assert SECRET[-8:] not in error_text(error.value)
+    assert SECRET[:8] not in error_text(error.value)
+
+
+def test_error_for_a_wrong_argument_hides_the_client_secret(make_config: MakeConfig) -> None:
+    """A wrong value next to the secret does not show the secret."""
+    with pytest.raises(ValidationError) as error:
+        make_config(client_secret=SECRET, scopes=("profile",))
+    assert SECRET[-8:] not in error_text(error.value)
+
+
+def test_error_for_an_empty_variable_names_the_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The error still says which setting is wrong, and why."""
+    for name, value in REQUIRED_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FASTGATE_SCOPES", '["profile"]')
+    with pytest.raises(ValidationError, match="scopes") as error:
+        ProviderConfig()  # type: ignore[call-arg]
+    assert "openid" in str(error.value)
