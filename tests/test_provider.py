@@ -88,12 +88,18 @@ async def test_signing_keys_do_not_expose_the_cache(idp: FakeIdP, provider: Prov
     assert await provider.signing_keys() == idp.jwks
 
 
-async def test_cleartext_jwks_uri_is_rejected(idp: FakeIdP, provider: Provider) -> None:
-    """An HTTPS issuer cannot send us to an HTTP URL for its signing keys."""
-    idp.metadata["jwks_uri"] = "http://idp.example.com/jwks"
+@pytest.mark.parametrize(
+    "endpoint", ["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"]
+)
+async def test_cleartext_endpoint_is_rejected(
+    idp: FakeIdP, provider: Provider, endpoint: str
+) -> None:
+    """An HTTPS issuer cannot send us, or the user, to an HTTP URL."""
+    idp.metadata[endpoint] = idp.metadata[endpoint].replace("https://", "http://")
     with pytest.raises(OAuthError) as error:
-        await provider.signing_keys()
-    assert error.value.error == "insecure_jwks_uri"
+        await provider.metadata()
+    assert error.value.error == "insecure_endpoint"
+    assert endpoint in error.value.description
     assert idp.calls == [idp.discovery_url]
 
 
@@ -107,7 +113,23 @@ async def test_cleartext_jwks_uri_is_rejected_on_the_authlib_path(
     assert idp.calls == [idp.discovery_url]
 
 
-async def test_http_issuer_can_use_an_http_jwks_uri(
+async def test_endpoint_that_is_not_text_is_rejected(idp: FakeIdP, provider: Provider) -> None:
+    """A value of the wrong type cannot pass the check."""
+    idp.metadata["token_endpoint"] = ["http://idp.example.com/token"]
+    with pytest.raises(OAuthError) as error:
+        await provider.metadata()
+    assert error.value.error == "insecure_endpoint"
+
+
+async def test_metadata_without_optional_endpoints_is_accepted(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """The check does not need an endpoint that the provider does not have."""
+    del idp.metadata["userinfo_endpoint"]
+    assert "userinfo_endpoint" not in await provider.metadata()
+
+
+async def test_http_issuer_can_use_http_endpoints(
     make_config: Callable[..., ProviderConfig],
 ) -> None:
     """A local provider on plain HTTP still works for development."""
@@ -115,6 +137,8 @@ async def test_http_issuer_can_use_an_http_jwks_uri(
     documents = {
         f"{issuer}/.well-known/openid-configuration": {
             "issuer": issuer,
+            "authorization_endpoint": f"{issuer}/authorize",
+            "token_endpoint": f"{issuer}/token",
             "jwks_uri": f"{issuer}/jwks",
         },
         f"{issuer}/jwks": FakeIdP.jwks,
@@ -126,7 +150,7 @@ async def test_http_issuer_can_use_an_http_jwks_uri(
     assert await provider.signing_keys() == FakeIdP.jwks
 
 
-async def test_cleartext_jwks_uri_check_ignores_the_case_of_the_scheme(
+async def test_cleartext_endpoint_check_ignores_the_case_of_the_scheme(
     make_config: Callable[..., ProviderConfig],
 ) -> None:
     """An issuer written as `HTTPS://` is still an HTTPS issuer."""
@@ -142,7 +166,7 @@ async def test_cleartext_jwks_uri_check_ignores_the_case_of_the_scheme(
     provider = Provider(make_config(issuer=issuer), transport=httpx2.MockTransport(handle))
     with pytest.raises(OAuthError) as error:
         await provider.signing_keys()
-    assert error.value.error == "insecure_jwks_uri"
+    assert error.value.error == "insecure_endpoint"
     assert len(calls) == 1
 
 

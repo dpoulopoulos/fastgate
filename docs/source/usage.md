@@ -152,7 +152,7 @@ not cause the error:
 | Error code | Meaning |
 | --- | --- |
 | `mismatching_issuer` | The issuer in the provider metadata is not the issuer in your configuration. |
-| `insecure_jwks_uri` | The issuer uses HTTPS, but the URL of its signing keys does not. |
+| `insecure_endpoint` | The issuer uses HTTPS, but one of its endpoints does not. The description gives the endpoint. |
 | `unsupported_token_auth_method` | The provider accepts no method that fastgate has to send the client secret. fastgate supports `client_secret_basic` and `client_secret_post`. |
 
 ## Logs

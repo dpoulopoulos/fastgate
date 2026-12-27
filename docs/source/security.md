@@ -28,7 +28,9 @@ At the callback, fastgate:
 When fastgate loads the provider metadata, it:
 
 - Checks that the issuer in the metadata is the issuer in your configuration.
-- Refuses signing keys over plain HTTP if the issuer uses HTTPS.
+- Refuses an endpoint over plain HTTP if the issuer uses HTTPS. This applies to the authorization
+  endpoint, the token endpoint, the UserInfo endpoint, and the URL of the signing keys. Thus the
+  client secret and the tokens do not go over a connection that is not encrypted.
 
 For the session, fastgate:
 
