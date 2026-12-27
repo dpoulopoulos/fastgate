@@ -1,5 +1,7 @@
 """The HTTP routes of fastgate."""
 
+import logging
+
 import httpx2
 from authlib.common.errors import AuthlibBaseError
 from fastapi import APIRouter, HTTPException, Request
@@ -9,6 +11,8 @@ from starlette.responses import RedirectResponse
 from fastgate._session import clear_user, save_user
 from fastgate.provider import Provider
 from fastgate.user import User
+
+_logger = logging.getLogger("fastgate")
 
 # What a call to the provider can raise. The last three come from an answer
 # that fastgate cannot use, for example a page that is not JSON. They are
@@ -71,9 +75,8 @@ def create_router(
         try:
             user = User.from_claims(claims)
         except ValidationError as error:
-            raise _rejected(
-                400, "invalid_claim", "A claim in the ID token has the wrong type or is empty."
-            ) from error
+            description = "A claim in the ID token has the wrong type or is empty."
+            raise _rejected(400, "invalid_claim", description) from error
         await save_user(request, user)
         return RedirectResponse(after_login, status_code=303)
 
@@ -98,15 +101,36 @@ def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException
         authlib_status: The status for an error that Authlib reports.
     """
     if isinstance(error, AuthlibBaseError):
-        return _rejected(authlib_status, error.error or "invalid_request", error.description or "")
+        code, description = error.error or "invalid_request", error.description or ""
+        return _rejected(authlib_status, code, description, cause=error)
     if isinstance(error, httpx2.HTTPError):
-        return _rejected(502, "provider_unavailable", "A request to the provider failed.")
-    return _rejected(
-        502, "invalid_provider_response", "The provider sent an answer that is not usable."
-    )
+        description = "A request to the provider failed."
+        return _rejected(502, "provider_unavailable", description, cause=error)
+    description = "The provider sent an answer that is not usable."
+    return _rejected(502, "invalid_provider_response", description, cause=error)
 
 
-def _rejected(status_code: int, error: str, description: str) -> HTTPException:
-    """Return the HTTP error for a sign-in that fastgate does not accept."""
+def _rejected(
+    status_code: int, error: str, description: str, *, cause: Exception | None = None
+) -> HTTPException:
+    """Log a sign-in that fastgate does not accept, and return its HTTP error.
+
+    FastAPI does not log an `HTTPException`, so this is the only record of the
+    failure. A visitor can select `error` and `description` in the callback
+    URL. Thus the record uses `%r`, and a new line in them cannot start a
+    false record.
+
+    Args:
+        status_code: The status of the answer.
+        error: The error code.
+        description: The text that explains the error.
+        cause: The exception behind a 502. The record shows its traceback.
+    """
+    if status_code >= 500:
+        _logger.error("Sign-in failed: error=%r description=%r", error, description, exc_info=cause)
+    elif error == "access_denied":
+        _logger.info("Sign-in cancelled: error=%r description=%r", error, description)
+    else:
+        _logger.warning("Sign-in rejected: error=%r description=%r", error, description)
     detail = {"error": error, "error_description": description}
     return HTTPException(status_code=status_code, detail=detail)
