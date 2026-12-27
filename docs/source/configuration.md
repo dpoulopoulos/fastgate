@@ -135,6 +135,8 @@ Some things to know about the idle timeout:
   A page that calls your application in the background thus keeps the user signed in.
 - The session saves the time of the last request. Thus each answer to a signed-in user has a
   `Set-Cookie` header.
+- An open WebSocket connection is not activity. A cookie goes only with an HTTP answer, so the
+  session cannot save the time of a WebSocket message.
 - Activity does not move the end of the session. The session still ends `max_age` seconds after the
   sign-in, and at most after 8 hours.
 - An `idle_timeout` longer than `max_age` has no effect.
