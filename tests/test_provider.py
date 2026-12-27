@@ -68,6 +68,27 @@ def test_client_gets_the_config(provider: Provider) -> None:
     assert client.client_kwargs["redirect_uri"] == "https://app.example.com/auth/callback"
 
 
+def test_client_name_is_different_for_each_provider(
+    make_config: Callable[..., ProviderConfig],
+) -> None:
+    """The name is in the session keys, so two providers do not read the values of each other."""
+    names = {
+        Provider(make_config()).client.name,
+        Provider(make_config(issuer="https://other.example.com")).client.name,
+        Provider(make_config(client_id="other-client")).client.name,
+    }
+    assert len(names) == 3
+    assert all(name.startswith("oidc_") for name in names)
+
+
+def test_client_name_is_the_same_in_each_process(
+    make_config: Callable[..., ProviderConfig],
+) -> None:
+    """A sign-in can start in one worker process and finish in another one."""
+    assert Provider(make_config()).client.name == Provider(make_config()).client.name
+    assert Provider(make_config()).client.name == "oidc_7cefe524"
+
+
 def test_client_uses_pkce_with_s256(provider: Provider) -> None:
     """The sign-in request carries a PKCE challenge made with SHA-256."""
     assert provider.client.client_kwargs["code_challenge_method"] == "S256"

@@ -24,7 +24,8 @@ MAX_AGE_SCOPE_KEY = "fastgate.max_age"
 # that a value of the application, for example `user`, does not collide.
 _KEY = "_fastgate_user"
 # The start of the keys where Authlib keeps the values of a sign-in in
-# progress, for the client with the name `oidc`. See `fastgate.provider`.
+# progress, for a client with a name that starts with `oidc_`. See
+# `fastgate.provider`.
 _SIGN_IN_PREFIX = "_state_oidc_"
 
 

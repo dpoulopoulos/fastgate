@@ -1,6 +1,7 @@
 """Discovery of one OIDC provider, on top of Authlib."""
 
 import copy
+import hashlib
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -9,7 +10,9 @@ from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOA
 
 from fastgate.config import ProviderConfig
 
-_CLIENT_NAME = "oidc"
+# The start of the name of each Authlib client. The name is in the session
+# keys of a sign-in in progress. See `fastgate._session`.
+_CLIENT_NAME_PREFIX = "oidc_"
 # How long the user has to sign in at the provider, in seconds. After this
 # time, the saved `state`, `nonce`, and PKCE verifier are not valid.
 _SIGN_IN_STATE_LIFETIME = 600
@@ -149,6 +152,18 @@ class _SharedTransport(httpx2.AsyncBaseTransport):
         """Do nothing. The caller owns the transport and closes it."""
 
 
+def _client_name(config: ProviderConfig) -> str:
+    """Return the name of the Authlib client for one provider.
+
+    Authlib keeps the values of a sign-in in progress under this name. Each
+    provider has its own name, so the callback of one provider cannot use a
+    sign-in that started at another one. The name comes from the
+    configuration, so it is the same in each worker process.
+    """
+    identity = f"{config.issuer}\n{config.client_id}".encode()
+    return _CLIENT_NAME_PREFIX + hashlib.sha256(identity).hexdigest()[:8]
+
+
 class Provider:
     """One OIDC provider: its metadata, its signing keys, and its Authlib client.
 
@@ -184,7 +199,7 @@ class Provider:
         if transport is not None:
             client_kwargs["transport"] = _SharedTransport(transport)
         self.client: StarletteOAuth2App = OAuth().register(
-            _CLIENT_NAME,
+            _client_name(config),
             client_cls=_OIDCApp,
             client_id=config.client_id,
             client_secret=config.client_secret.get_secret_value(),

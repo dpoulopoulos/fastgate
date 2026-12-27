@@ -60,7 +60,11 @@ async def test_login_saves_the_security_values_in_the_session(
     """The session holds the nonce and the verifier that match the redirect."""
     response = await browser.get("/auth/login")
     params = parse_qs(urlsplit(response.headers["location"]).query)
-    saved = read_session(response)[f"_state_oidc_{params['state'][0]}"]
+    session = read_session(response)
+    (key,) = session
+    assert key.startswith("_state_oidc_")
+    assert key.endswith(f"_{params['state'][0]}")
+    saved = session[key]
     assert saved["data"]["nonce"] == params["nonce"][0]
     digest = hashlib.sha256(saved["data"]["code_verifier"].encode()).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -782,6 +786,27 @@ async def test_two_sign_ins_in_one_browser_both_finish(
     assert (await browser.get(first)).status_code == 303
     assert (await browser.get(second)).status_code == 303
     assert (await browser.get("/me")).status_code == 200
+
+
+async def test_callback_of_one_provider_refuses_the_sign_in_of_another(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """A sign-in that starts at one provider cannot finish at the callback of another one."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    for prefix, client_id in (("/one", "client-one"), ("/two", "client-two")):
+        config = make_config(
+            client_id=client_id, redirect_uri=f"https://app.example.com{prefix}/callback"
+        )
+        provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+        app.include_router(create_router(provider), prefix=prefix)
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        callback_url = idp.authorize((await c.get("/one/login")).headers["location"])
+        response = await c.get(callback_url.replace("/one/callback", "/two/callback"))
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    assert idp.token_requests == []
 
 
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
