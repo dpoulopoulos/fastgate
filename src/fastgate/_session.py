@@ -18,15 +18,24 @@ from fastgate.user import User
 SESSION_LIFETIME = 8 * 60 * 60
 
 _KEY = "user"
+# The start of the keys where Authlib keeps the values of a sign-in in
+# progress, for the client with the name `oidc`. See `fastgate.provider`.
+_SIGN_IN_PREFIX = "_state_oidc_"
 
 
 async def save_user(request: Request, user: User) -> None:
-    """Sign the user in. This removes all the old session values first.
+    """Sign the user in. This removes the old session values first.
+
+    The values of the other sign-ins in progress stay, so that a sign-in in
+    another tab can still finish. Authlib checks each of them, and refuses one
+    that is too old.
 
     The cookie is signed but not encrypted. Thus it holds only the ID, the
     email, the name, and the expiry time, and no tokens.
     """
-    request.session.clear()
+    for key in list(request.session):
+        if not key.startswith(_SIGN_IN_PREFIX):
+            del request.session[key]
     request.session[_KEY] = {**user.model_dump(), "exp": int(time.time()) + SESSION_LIFETIME}
 
 

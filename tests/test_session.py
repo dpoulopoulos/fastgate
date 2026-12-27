@@ -58,6 +58,14 @@ async def test_save_user_removes_the_old_session_values(request_with_session: An
     assert list(request_with_session.session) == ["user"]
 
 
+async def test_save_user_keeps_the_other_sign_ins_in_progress(request_with_session: Any) -> None:
+    """A sign-in in another tab can still finish. Authlib checks its values and their age."""
+    request_with_session.session["_state_oidc_abc"] = {"data": {"nonce": "n-2"}, "exp": 1}
+    request_with_session.session["_state_other_abc"] = "value"
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    assert set(request_with_session.session) == {"_state_oidc_abc", "user"}
+
+
 async def test_no_user_without_a_sign_in(request_with_session: Any) -> None:
     """An empty session has no user."""
     assert await load_user(request_with_session) is None

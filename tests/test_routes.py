@@ -671,6 +671,17 @@ async def test_login_with_a_provider_that_needs_another_auth_method_fails_clearl
     assert error_of(response) == "unsupported_token_auth_method"
 
 
+async def test_two_sign_ins_in_one_browser_both_finish(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A sign-in that finishes in one tab does not cancel the sign-in of another tab."""
+    first = idp.authorize((await browser.get("/auth/login")).headers["location"])
+    second = idp.authorize((await browser.get("/auth/login")).headers["location"])
+    assert (await browser.get(first)).status_code == 303
+    assert (await browser.get(second)).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+
+
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
     """A protected route returns the user after sign-in, and 401 after sign-out."""
     await browser.get(await sign_in())
