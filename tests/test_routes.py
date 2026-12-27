@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
-from conftest import OTHER_KEY, ROTATED_KEY, FakeIdP
+from conftest import OTHER_KEY, ROTATED_KEY, Clock, FakeIdP
 from fastapi import FastAPI
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -322,6 +322,28 @@ async def test_callback_with_a_provider_error_is_rejected(
         "error_description": "The user cancelled",
     }
     assert idp.token_requests == []
+
+
+async def test_callback_accepts_a_sign_in_before_ten_minutes(
+    browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """A user who takes almost ten minutes at the provider is signed in."""
+    url = await sign_in()
+    clock.advance(590)
+    assert (await browser.get(url)).status_code == 303
+
+
+async def test_callback_refuses_a_sign_in_after_ten_minutes(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """The saved sign-in values are not valid after ten minutes, so the code is not used."""
+    url = await sign_in()
+    clock.advance(601)
+    response = await browser.get(url)
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    assert idp.token_requests == []
+    assert (await browser.get("/me")).status_code == 401
 
 
 async def test_callback_with_a_wrong_code_is_rejected(
