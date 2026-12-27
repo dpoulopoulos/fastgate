@@ -7,6 +7,7 @@ for that reason: a database lookup must wait, and a cookie read does not.
 """
 
 import time
+from collections.abc import Iterable, Iterator
 
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -19,6 +20,12 @@ SESSION_LIFETIME = 8 * 60 * 60
 # Where the session middleware of fastgate puts the `max_age` of its cookie,
 # in the ASGI scope of each request.
 MAX_AGE_SCOPE_KEY = "fastgate.max_age"
+# Where the session middleware of fastgate puts the application that it
+# belongs to. A mounted sub-application has a different `scope["app"]`.
+APP_SCOPE_KEY = "fastgate.app"
+# The attribute of each fastgate route handler that holds the issuer of its
+# provider. `load_user` finds the configured issuers through it.
+ISSUER_ATTRIBUTE = "_fastgate_issuer"
 
 # The application shares the session with fastgate. The key has a prefix, so
 # that a value of the application, for example `user`, does not collide.
@@ -59,7 +66,13 @@ def _lifetime(request: Request) -> int:
 
 
 async def load_user(request: Request) -> User | None:
-    """Return the signed-in user, or `None` if there is no valid session."""
+    """Return the signed-in user, or `None` if there is no valid session.
+
+    A session is valid only for the providers of the application. After a
+    change of the provider, a user of the old provider is thus signed out. The
+    subject of that user can be the subject of a different person at the new
+    provider.
+    """
     saved = request.session.get(_KEY)
     if not isinstance(saved, dict):
         return None
@@ -67,9 +80,37 @@ async def load_user(request: Request) -> User | None:
     if not isinstance(expires_at, int) or expires_at < time.time():
         return None
     try:
-        return User.model_validate({key: value for key, value in saved.items() if key != "exp"})
+        user = User.model_validate({key: value for key, value in saved.items() if key != "exp"})
     except ValidationError:
         return None
+    issuers = configured_issuers(request)
+    # An application without the fastgate routes has no provider to compare with.
+    if issuers and user.issuer not in issuers:
+        return None
+    return user
+
+
+def configured_issuers(request: Request) -> set[str]:
+    """Return the issuers of the providers that have routes in the application."""
+    app = request.scope.get(APP_SCOPE_KEY) or request.scope.get("app")
+    return set(_issuers_of(getattr(app, "routes", ())))
+
+
+def _issuers_of(routes: Iterable[object]) -> Iterator[str]:
+    """Find the issuers of the fastgate routes, also in routers and mounted applications.
+
+    Starlette gives the routes of a mounted application in `routes`. FastAPI
+    keeps an included router in `original_router`. That attribute is not a
+    public API of FastAPI, so the sign-in route checks that this search still
+    finds it. See `fastgate.routes`.
+    """
+    for route in routes:
+        issuer = getattr(getattr(route, "endpoint", None), ISSUER_ATTRIBUTE, None)
+        if isinstance(issuer, str):
+            yield issuer
+        yield from _issuers_of(getattr(route, "routes", None) or ())
+        included = getattr(route, "original_router", None)
+        yield from _issuers_of(getattr(included, "routes", None) or ())
 
 
 async def clear_user(request: Request) -> None:

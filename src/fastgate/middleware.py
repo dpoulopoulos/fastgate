@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import Receive, Scope, Send
 
-from fastgate._session import MAX_AGE_SCOPE_KEY, SESSION_LIFETIME
+from fastgate._session import APP_SCOPE_KEY, MAX_AGE_SCOPE_KEY, SESSION_LIFETIME
 
 SESSION_COOKIE = "fastgate_session"
 # The shortest secret key that fastgate accepts, in characters. A visitor
@@ -14,15 +14,17 @@ _MIN_SECRET_KEY_LENGTH = 32
 
 
 class _SessionMiddleware(SessionMiddleware):
-    """Starlette's `SessionMiddleware`, which also tells each request its `max_age`.
+    """Starlette's `SessionMiddleware`, which also tells each request two facts.
 
-    The sign-in needs `max_age` to fix the end of the session. The value is
-    in the ASGI scope, so a mounted sub-application gets it too.
+    The sign-in needs `max_age` to fix the end of the session. The check of
+    the session needs the application, to find its providers. Both values
+    are in the ASGI scope, so a mounted sub-application gets them too.
     """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Put `max_age` in the scope, then handle the session."""
+        """Put `max_age` and the application in the scope, then handle the session."""
         scope[MAX_AGE_SCOPE_KEY] = self.max_age
+        scope[APP_SCOPE_KEY] = scope.get("app")
         await super().__call__(scope, receive, send)
 
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 from starlette.responses import RedirectResponse
 
-from fastgate._session import clear_user, save_user
+from fastgate._session import ISSUER_ATTRIBUTE, clear_user, configured_issuers, save_user
 from fastgate.provider import Provider
 from fastgate.user import User
 
@@ -52,6 +52,13 @@ def create_router(
             HTTPException: With the status 502 if fastgate cannot get valid
                 metadata from the provider.
         """
+        if provider.config.issuer not in configured_issuers(request):
+            # The search for the routes reads how FastAPI keeps them. This
+            # record shows a version of FastAPI that keeps them differently.
+            _logger.error(
+                "fastgate cannot find its routes in the application, so it cannot check "
+                "which provider signed a user in."
+            )
         try:
             return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
         except _PROVIDER_ERRORS as error:
@@ -102,6 +109,10 @@ def create_router(
         await clear_user(request)
         return RedirectResponse(after_logout, status_code=303)
 
+    # `current_user` accepts a session only from a provider of the application.
+    # It finds the providers through this mark on the route handlers.
+    for endpoint in (login, callback, logout):
+        setattr(endpoint, ISSUER_ATTRIBUTE, provider.config.issuer)
     return router
 
 
