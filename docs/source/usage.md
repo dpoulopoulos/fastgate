@@ -71,6 +71,10 @@ A `User` has three fields:
 | `email` | `str` or `None` | The email address, if the provider sent it. |
 | `name` | `str` or `None` | The full name, if the provider sent it. |
 
+Some providers do not put the email and the name in the ID token. Then fastgate gets them from the
+UserInfo endpoint of the provider. This is one more request, and fastgate makes it only when a value
+is missing and you requested its scope (`email` or `profile`).
+
 ```{note}
 Use `id` to recognize a user in your database. An email address or a name can change.
 ```
@@ -133,6 +137,7 @@ Here are some error codes that you can see from the callback route:
 | `invalid_claim` | A value in the ID token is wrong, for example the issuer, the audience, or a claim that is not text. |
 | `expired_token` | The ID token is too old. |
 | `missing_id_token` | The provider did not return an ID token. |
+| `invalid_userinfo` | The UserInfo response is for a different user than the ID token. |
 
 The two routes can answer with these error codes. The status is `502`:
 
