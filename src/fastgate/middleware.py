@@ -20,6 +20,9 @@ def add_session_middleware(
     The cookie is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`. It holds
     the sign-in values and the signed-in user.
 
+    Starlette has only one session for each request. The application shares
+    it with fastgate, so it must not add a `SessionMiddleware` of its own.
+
     Args:
         app: The application.
         secret_key: The key that signs the cookie. Keep it secret. A new key
@@ -32,9 +35,16 @@ def add_session_middleware(
 
     Raises:
         ValueError: If `secret_key` is empty.
+        RuntimeError: If the application already has a `SessionMiddleware`.
     """
     if not secret_key:
         raise ValueError("secret_key must not be empty")
+    if any(_is_session_middleware(middleware.cls) for middleware in app.user_middleware):
+        raise RuntimeError(
+            "The application already has a SessionMiddleware. Starlette has only one session "
+            "for each request, so use only add_session_middleware and keep your own values in "
+            "request.session."
+        )
     app.add_middleware(
         SessionMiddleware,
         secret_key=secret_key,
@@ -43,3 +53,8 @@ def add_session_middleware(
         same_site="lax",
         https_only=https_only,
     )
+
+
+def _is_session_middleware(middleware: object) -> bool:
+    """Tell if a middleware of the application is a `SessionMiddleware`."""
+    return isinstance(middleware, type) and issubclass(middleware, SessionMiddleware)
