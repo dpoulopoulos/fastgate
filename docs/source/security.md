@@ -46,7 +46,7 @@ The session lives in a signed cookie. This is simple, and it needs no database. 
 - **The server cannot end one session.** A stolen cookie works until it expires. To sign out all the
   users immediately, change the secret key.
 - **The cookie is signed, not encrypted.** The user can read it. For this reason, fastgate stores
-  only the ID, the email, and the name of the user, and no tokens.
+  only the fields of `User`, and no tokens.
 - **fastgate does not keep the tokens of the provider.** You cannot call other APIs for the user
   with fastgate.
 

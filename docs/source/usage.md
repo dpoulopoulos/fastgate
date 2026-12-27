@@ -63,13 +63,14 @@ app.include_router(private)
 
 ## The User
 
-A `User` has three fields:
+A `User` has four fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `id` | `str` | The subject (`sub`) of the ID token. It is unique for one provider. |
 | `email` | `str` or `None` | The email address, if the provider sent it. |
 | `name` | `str` or `None` | The full name, if the provider sent it. |
+| `email_verified` | `bool` or `None` | If the provider verified that the user owns the email address. `None` means that the provider did not say. |
 
 Some providers do not put the email and the name in the ID token. Then fastgate gets them from the
 UserInfo endpoint of the provider. This is one more request, and fastgate makes it only when a value
@@ -78,6 +79,15 @@ is missing and you requested its scope (`email` or `profile`).
 ```{note}
 Use `id` to recognize a user in your database. An email address or a name can change.
 ```
+
+```{warning}
+Do not use `email` to decide access, unless `email_verified` is `True`. Some providers let a user
+type in an address that the user does not own. Then a check such as
+`user.email.endswith("@example.com")` lets the wrong person in. Treat `None` the same as `False`.
+```
+
+Some providers send `email_verified` as the text `"true"` or `"false"`. fastgate reads both forms.
+If the email comes from the UserInfo endpoint, `email_verified` comes from there too.
 
 ## Sign In
 
