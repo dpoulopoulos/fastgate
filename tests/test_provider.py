@@ -181,7 +181,13 @@ async def test_cleartext_endpoint_check_ignores_the_case_of_the_scheme(
     def handle(request: httpx2.Request) -> httpx2.Response:
         calls.append(str(request.url))
         return httpx2.Response(
-            200, json={"issuer": issuer, "jwks_uri": "http://idp.example.com/jwks"}
+            200,
+            json={
+                "issuer": issuer,
+                "authorization_endpoint": "https://idp.example.com/authorize",
+                "token_endpoint": "https://idp.example.com/token",
+                "jwks_uri": "http://idp.example.com/jwks",
+            },
         )
 
     provider = Provider(make_config(issuer=issuer), transport=httpx2.MockTransport(handle))
@@ -213,6 +219,39 @@ async def test_signing_keys_of_the_wrong_shape_are_not_cached(
         await provider.signing_keys()
     del idp.responses[idp.jwks_url]
     assert await provider.signing_keys() == idp.jwks
+
+
+@pytest.mark.parametrize(
+    ("field", "wrong_value"),
+    [
+        ("token_endpoint", "http://idp.example.com/token"),
+        ("token_endpoint_auth_methods_supported", ["private_key_jwt"]),
+        ("authorization_endpoint", None),
+        ("token_endpoint", ""),
+        ("jwks_uri", 7),
+    ],
+    ids=["cleartext", "auth method", "null endpoint", "empty endpoint", "endpoint not text"],
+)
+async def test_refused_metadata_is_not_cached(
+    field: str, wrong_value: object, idp: FakeIdP, provider: Provider
+) -> None:
+    """After a document that fastgate refuses, the next call fetches the document again."""
+    correct = dict(idp.metadata)
+    idp.metadata[field] = wrong_value
+    with pytest.raises((OAuthError, ValueError)):
+        await provider.metadata()
+    idp.metadata = correct
+    assert await provider.metadata() == correct
+    assert idp.calls == [idp.discovery_url, idp.discovery_url]
+
+
+async def test_metadata_without_a_necessary_endpoint_names_the_endpoint(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """The error says which endpoint the document does not have."""
+    del idp.metadata["token_endpoint"]
+    with pytest.raises(ValueError, match="token_endpoint"):
+        await provider.metadata()
 
 
 class ClosableTransport(httpx2.AsyncBaseTransport):
