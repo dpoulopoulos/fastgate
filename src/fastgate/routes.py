@@ -1,6 +1,8 @@
 """The HTTP routes of fastgate."""
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 import httpx2
 from authlib.common.errors import AuthlibBaseError
@@ -18,6 +20,9 @@ _logger = logging.getLogger("fastgate")
 # that fastgate cannot use, for example a page that is not JSON. They are
 # general, so catch them only around a call to the provider.
 _PROVIDER_ERRORS = (AuthlibBaseError, httpx2.HTTPError, ValueError, KeyError, RuntimeError)
+
+# The claim of the user that each scope gives. See OpenID Connect Core, section 5.4.
+_SCOPE_CLAIMS = {"email": "email", "profile": "name"}
 
 
 def create_router(
@@ -61,6 +66,10 @@ def create_router(
         verifier, and validates the ID token: signature, `iss`, `aud`, `exp`,
         `iat`, and `nonce`. It deletes the sign-in values from the session.
 
+        Some providers do not put the email and the name in the ID token. Then
+        the route gets them from the UserInfo endpoint. It does not keep the
+        access token after that.
+
         Raises:
             HTTPException: With the status 400 if a check fails, or 502 if a
                 request to the provider fails or its answer is not usable.
@@ -69,9 +78,12 @@ def create_router(
             token = await provider.client.authorize_access_token(request)
         except _PROVIDER_ERRORS as error:
             raise _provider_failure(error, authlib_status=400) from error
-        claims = token.get("userinfo")
-        if claims is None:
+        if token.get("userinfo") is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
+        try:
+            claims = await _with_userinfo_claims(provider, token)
+        except _PROVIDER_ERRORS as error:
+            raise _provider_failure(error, authlib_status=400) from error
         try:
             user = User.from_claims(claims)
         except ValidationError as error:
@@ -91,6 +103,31 @@ def create_router(
         return RedirectResponse(after_logout, status_code=303)
 
     return router
+
+
+async def _with_userinfo_claims(provider: Provider, token: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the ID token claims, with the missing ones from the UserInfo endpoint.
+
+    This makes a request only if the ID token has no email or no name, the
+    scope for the claim was requested, and the provider has a UserInfo
+    endpoint. A claim of the ID token always wins, because the ID token is
+    signed. Authlib checks that the two have the same `sub`.
+
+    Args:
+        provider: The OIDC provider.
+        token: The token response, with the ID token claims in `userinfo`.
+    """
+    claims = dict(token["userinfo"])
+    missing = [
+        claim
+        for scope, claim in _SCOPE_CLAIMS.items()
+        if scope in provider.config.scopes and claims.get(claim) is None
+    ]
+    if not missing or not (await provider.client.load_server_metadata()).get("userinfo_endpoint"):
+        return claims
+    userinfo = await provider.client.userinfo(token=token)
+    claims.update({claim: userinfo[claim] for claim in missing if userinfo.get(claim) is not None})
+    return claims
 
 
 def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException:

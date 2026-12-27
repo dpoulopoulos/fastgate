@@ -13,7 +13,7 @@ import pytest
 from conftest import OTHER_KEY, FakeIdP
 from fastapi import FastAPI
 
-from fastgate import Provider, add_session_middleware, create_router
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
 pytestmark = pytest.mark.anyio
 
@@ -536,6 +536,97 @@ async def test_successful_sign_in_is_not_logged(
     caplog.set_level(logging.DEBUG, logger="fastgate")
     await browser.get(await sign_in())
     assert caplog.records == []
+
+
+ADA = {"id": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+
+
+async def test_callback_gets_the_missing_claims_from_the_userinfo_endpoint(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A provider that sends the email and the name only through UserInfo gives a full user."""
+    idp.claims.update(email=None, name=None)
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json() == ADA
+    assert idp.calls[-1] == idp.userinfo_url
+
+
+async def test_callback_does_not_call_userinfo_when_the_id_token_has_the_claims(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A full ID token needs no extra request."""
+    await browser.get(await sign_in())
+    assert idp.userinfo_url not in idp.calls
+
+
+async def test_callback_uses_userinfo_only_for_the_missing_claims(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A claim of the ID token wins, because the ID token is signed."""
+    idp.claims["name"] = None
+    idp.userinfo["email"] = "other@example.com"
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json() == ADA
+
+
+async def test_callback_rejects_userinfo_of_another_user(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A UserInfo response with a different subject does not sign the user in."""
+    idp.claims.update(email=None, name=None)
+    idp.userinfo["sub"] = "user-2"
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "invalid_userinfo"
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_callback_when_userinfo_fails_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A failed UserInfo request does not sign the user in without the claims."""
+    idp.claims.update(email=None, name=None)
+    idp.responses[idp.userinfo_url] = httpx2.Response(503)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "provider_unavailable"
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_callback_without_a_userinfo_endpoint_signs_in_without_the_claims(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The UserInfo endpoint is optional, so a provider without one still works."""
+    del idp.metadata["userinfo_endpoint"]
+    idp.claims.update(email=None, name=None)
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json() == {"id": "user-1", "email": None, "name": None}
+
+
+async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requested(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """Without the `email` and `profile` scopes, the provider has no claims to give."""
+    idp.claims.update(email=None, name=None)
+    provider = Provider(make_config(scopes=("openid",)), transport=httpx2.MockTransport(idp.handle))
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret")
+    app.include_router(create_router(provider), prefix="/auth")
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        url = idp.authorize((await c.get("/auth/login")).headers["location"])
+        assert (await c.get(url)).status_code == 303
+    assert idp.userinfo_url not in idp.calls
+
+
+async def test_callback_does_not_save_the_access_token(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The access token is only for the UserInfo request, and no cookie holds it."""
+    idp.claims.update(email=None, name=None)
+    response = await browser.get(await sign_in())
+    cookie = response.cookies["fastgate_session"].split(".")[0]
+    assert "access-token-1" not in base64.b64decode(cookie).decode()
 
 
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
