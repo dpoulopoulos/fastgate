@@ -38,6 +38,8 @@ For the session, fastgate:
 - Signs the cookie, so that a user cannot change it.
 - Ends each session at a fixed time after sign-in: after `max_age`, and at most after 8 hours. No
   later request moves this time.
+- Accepts a session only from a provider of the application. After you change the provider, the
+  users of the old provider are signed out.
 - Accepts sign-out only with `POST`.
 
 ## What You Must Know

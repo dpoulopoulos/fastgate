@@ -63,11 +63,12 @@ app.include_router(private)
 
 ## The User
 
-A `User` has four fields:
+A `User` has five fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `id` | `str` | The subject (`sub`) of the ID token. It is unique for one provider. |
+| `id` | `str` | The subject (`sub`) of the ID token. It is unique for one provider only. |
+| `issuer` | `str` | The issuer (`iss`) of the ID token. It is the provider that signed the user in. |
 | `email` | `str` or `None` | The email address, if the provider sent it. |
 | `name` | `str` or `None` | The full name, if the provider sent it. |
 | `email_verified` | `bool` or `None` | If the provider verified that the user owns the email address. `None` means that the provider did not say. |
@@ -77,7 +78,8 @@ UserInfo endpoint of the provider. This is one more request, and fastgate makes 
 is missing and you requested its scope (`email` or `profile`).
 
 ```{note}
-Use `id` to recognize a user in your database. An email address or a name can change.
+Use `issuer` and `id` together to recognize a user in your database. An email address or a name can
+change. Two providers can give the same `id` to two different persons.
 ```
 
 ```{warning}

@@ -67,6 +67,26 @@ config = ProviderConfig(scopes=("openid", "email"))
 print it.
 ```
 
+### More Than One Provider
+
+fastgate is made for one provider. You can add a second one with a second `create_router` call, and
+a different prefix:
+
+```python
+app.include_router(create_router(google), prefix="/auth/google")
+app.include_router(create_router(microsoft), prefix="/auth/microsoft")
+```
+
+Some things to know:
+
+- `User.issuer` tells you which provider signed the user in.
+- The callback of one provider refuses a sign-in that started at the other one.
+- `current_user` accepts a session only if its issuer is the issuer of a provider that has routes in
+  the application. It searches the routes of the application for them, also in routers and in
+  mounted sub-applications.
+- An application that has no fastgate routes cannot do this check. This is the case for a second
+  service that only reads the cookie of the first one. It accepts a session from each issuer.
+
 ## Session Settings
 
 `add_session_middleware` adds the cookie that keeps the user signed in.
