@@ -1,3 +1,7 @@
+# Keep the examples (a global gitignore can hide them)
+!examples/
+!examples/**
+
 # Python-generated files
 __pycache__/
 *.py[oc]
