@@ -1,25 +1,82 @@
 """The session cookie of fastgate."""
 
+import time
 from typing import Literal
 
 from fastapi import FastAPI
+from itsdangerous import BadSignature, URLSafeSerializer
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fastgate._session import (
+    ACTIVITY_SCOPE_KEY,
     APP_SCOPE_KEY,
     IDLE_TIMEOUT_SCOPE_KEY,
     MAX_AGE_SCOPE_KEY,
     SESSION_LIFETIME,
     end_invalid_session,
-    record_activity,
+    live_session_id,
+    session_id,
 )
 
 SESSION_COOKIE = "fastgate_session"
+# The start of the name of the cookie with the time of the last request. The
+# ID of the session follows. Only an application with an idle timeout has it.
+ACTIVITY_COOKIE_PREFIX = "fastgate_activity_"
 # The shortest secret key that fastgate accepts, in characters. A visitor
 # gets a signed cookie from the sign-in route, and can test guesses of a
 # short key against it offline.
 _MIN_SECRET_KEY_LENGTH = 32
+
+
+class _ActivityCookie:
+    """The signed cookie with the time of the last request of one session.
+
+    The session cookie holds the user, the sign-ins in progress, and the
+    values of the application. If each answer sent it again, a late answer
+    could put an old session back, for example after a sign-out. Thus the
+    time of the last request has a cookie of its own. A late answer can then
+    send only a time again.
+
+    Each session has its own cookie name, so a late answer for one session
+    does not replace the time of the next one. The value also holds the ID of
+    the session, and the signature covers it. Thus the time of one session
+    does not count for another one.
+    """
+
+    def __init__(self, secret_key: str, idle_timeout: int, https_only: bool) -> None:
+        """Make the signer and the attributes of the cookie."""
+        # The salt makes the signature different from the one of the session cookie.
+        self._serializer = URLSafeSerializer(secret_key, salt="fastgate.activity")
+        self._max_age = idle_timeout
+        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+
+    def read(self, scope: Scope, session: str) -> int | None:
+        """Return the time of the last request of the session, or `None` if no cookie proves it."""
+        value = HTTPConnection(scope).cookies.get(ACTIVITY_COOKIE_PREFIX + session)
+        if value is None:
+            return None
+        try:
+            content = self._serializer.loads(value)
+        except BadSignature:
+            return None
+        if not isinstance(content, dict) or content.get("sid") != session:
+            return None
+        seen = content.get("seen")
+        return seen if isinstance(seen, int) else None
+
+    def header(self, session: str) -> str:
+        """Return the `Set-Cookie` value that saves this moment for the session."""
+        value = self._serializer.dumps({"sid": session, "seen": int(time.time())})
+        name = ACTIVITY_COOKIE_PREFIX + session
+        return f"{name}={value}; Max-Age={self._max_age}; {self._flags}"
+
+    def deletion_header(self, session: str) -> str:
+        """Return the `Set-Cookie` value that deletes the cookie of the session."""
+        name = ACTIVITY_COOKIE_PREFIX + session
+        return f"{name}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
 
 
 class _SessionKeeper:
@@ -27,18 +84,48 @@ class _SessionKeeper:
 
     It runs inside the session middleware, after Starlette read the session
     from the cookie, and before the route. It removes the values of a session
-    that ended. With an idle timeout, it also records the activity of the user.
+    that ended. With an idle timeout, it also reads and writes the cookie with
+    the time of the last request.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
-        """Wrap the next application."""
+    def __init__(self, app: ASGIApp, activity_cookie: _ActivityCookie | None) -> None:
+        """Wrap the next application. Without an idle timeout, there is no activity cookie."""
         self.app = app
+        self.activity_cookie = activity_cookie
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """End a session that is not valid, save the time of this request, then continue."""
+        """Prove the last activity, end a session that is not valid, then continue.
+
+        The answer to a signed-in user saves the time of the answer as the
+        last activity. The session itself does not change, so the answer does
+        not send the session cookie again.
+        """
+        cookie = self.activity_cookie
+        started_with = session_id(scope) if cookie is not None else None
+        # A dictionary, so that `save_user` can add to it from a copy of the scope.
+        activity: dict[str, int] = {}
+        scope[ACTIVITY_SCOPE_KEY] = activity
+        if cookie is not None and started_with is not None:
+            last_seen = cookie.read(scope, started_with)
+            if last_seen is not None:
+                activity[started_with] = last_seen
         end_invalid_session(scope)
-        record_activity(scope)
-        await self.app(scope, receive, send)
+        if cookie is None or scope["type"] != "http":
+            # A WebSocket connection sends no cookie, so it is not activity.
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_activity(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                live = live_session_id(scope)
+                if live is not None:
+                    headers.append("Set-Cookie", cookie.header(live))
+                if started_with is not None and started_with != live:
+                    headers.append("Set-Cookie", cookie.deletion_header(started_with))
+            await send(message)
+
+        await self.app(scope, receive, send_with_activity)
 
 
 class _SessionMiddleware(SessionMiddleware):
@@ -64,8 +151,11 @@ class _SessionMiddleware(SessionMiddleware):
 
         Each request goes through `_SessionKeeper`.
         """
+        activity_cookie = (
+            None if idle_timeout is None else _ActivityCookie(secret_key, idle_timeout, https_only)
+        )
         super().__init__(
-            _SessionKeeper(app),
+            _SessionKeeper(app, activity_cookie),
             secret_key=secret_key,
             session_cookie=session_cookie,
             max_age=max_age,
@@ -108,8 +198,10 @@ def add_session_middleware(
             8 hours after sign-in, also when `max_age` is longer.
         idle_timeout: The longest time between two requests of a signed-in
             user, in whole seconds. After that time with no request, the user is
-            signed out. Each request of a signed-in user then gets a new
-            cookie. The default is no idle timeout.
+            signed out. fastgate keeps the time of the last request in a
+            second cookie, `fastgate_activity_` and the ID of the session.
+            Each answer to a signed-in user sends that cookie again. The
+            default is no idle timeout.
         https_only: Set the `Secure` flag. Turn this off only for local
             development on plain HTTP.
 
