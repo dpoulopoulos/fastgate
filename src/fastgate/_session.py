@@ -17,7 +17,9 @@ from fastgate.user import User
 # does not grow when the user is active.
 SESSION_LIFETIME = 8 * 60 * 60
 
-_KEY = "user"
+# The application shares the session with fastgate. The key has a prefix, so
+# that a value of the application, for example `user`, does not collide.
+_KEY = "_fastgate_user"
 # The start of the keys where Authlib keeps the values of a sign-in in
 # progress, for the client with the name `oidc`. See `fastgate.provider`.
 _SIGN_IN_PREFIX = "_state_oidc_"
