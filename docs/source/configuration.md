@@ -116,9 +116,24 @@ add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 | Argument | Default | Description |
 | --- | --- | --- |
 | `secret_key` | (required) | The key that signs the cookie. It must have 32 or more characters. Keep it secret. |
-| `max_age` | `28800` (8 hours) | The lifetime of the session, in seconds, from the sign-in. No later request makes it longer. |
-| `idle_timeout` | `None` (no idle timeout) | The longest time between two requests of a signed-in user, in seconds. After that time with no request, the user is signed out. |
+| `max_age` | `28800` (8 hours) | The lifetime of the session, in whole seconds, from the sign-in. No later request makes it longer. |
+| `idle_timeout` | `None` (no idle timeout) | The longest time between two requests of a signed-in user, in whole seconds. After that time with no request, the user is signed out. |
 | `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. |
+
+`max_age` and `idle_timeout` are whole numbers of seconds (`int`), larger than zero. For another
+value, `add_session_middleware` raises an error: a `TypeError` for a value that is not an `int`, for
+example `900.0`, and a `ValueError` for zero or less. If you start from a `timedelta`, change the
+result to an `int`:
+
+```python
+from datetime import timedelta
+
+add_session_middleware(
+    app,
+    secret_key=os.environ["SESSION_SECRET"],
+    idle_timeout=int(timedelta(minutes=15).total_seconds()),
+)
+```
 
 Some things to know about the session:
 
@@ -156,7 +171,6 @@ Some things to know about the idle timeout:
 - An `idle_timeout` longer than `max_age` has no effect.
 - When you set `idle_timeout` for the first time, the users who are signed in at that moment are
   signed out. Their sessions do not have the time of the last request.
-- `add_session_middleware` raises a `ValueError` if `idle_timeout` is zero or less.
 
 The secret key is the only protection of the session. A person who knows it can make a valid session
 for each user. For this reason, `add_session_middleware` raises a `ValueError` if the key has fewer

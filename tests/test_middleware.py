@@ -2,6 +2,7 @@
 
 import secrets
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 import httpx2
 import pytest
@@ -119,12 +120,53 @@ def test_another_middleware_is_not_a_problem() -> None:
     add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
 
 
-@pytest.mark.parametrize("idle_timeout", [0, -1])
-def test_idle_timeout_that_is_not_positive_is_rejected(idle_timeout: int) -> None:
-    """An idle timeout of zero seconds or less signs out each user at once, so it is an error."""
-    with pytest.raises(ValueError, match="idle_timeout"):
+OPTIONS = pytest.mark.parametrize("option", ["max_age", "idle_timeout"])
+
+
+@OPTIONS
+@pytest.mark.parametrize("value", [0, -1])
+def test_time_limit_that_is_not_positive_is_rejected(option: str, value: int) -> None:
+    """A limit of zero seconds or less ends each session at once, so it is an error."""
+    with pytest.raises(ValueError, match=option):
         add_session_middleware(
             FastAPI(),
             secret_key="test-secret-key-with-more-than-32-characters",
-            idle_timeout=idle_timeout,
+            **{option: value},  # type: ignore[arg-type]
         )
+
+
+@OPTIONS
+@pytest.mark.parametrize(
+    "value",
+    [900.0, 0.5, "900", True, timedelta(minutes=15)],
+    ids=["float", "small float", "text", "bool", "timedelta"],
+)
+def test_time_limit_that_is_not_a_whole_number_is_rejected(option: str, value: object) -> None:
+    """A value that fastgate cannot use as seconds is an error, and not a limit that is off."""
+    with pytest.raises(TypeError, match=option) as error:
+        add_session_middleware(
+            FastAPI(),
+            secret_key="test-secret-key-with-more-than-32-characters",
+            **{option: value},  # type: ignore[arg-type]
+        )
+    assert "int(" in str(error.value)
+
+
+def test_max_age_cannot_be_none() -> None:
+    """Without `max_age`, the cookie has no end, so the default is the only way to omit it."""
+    with pytest.raises(TypeError, match="max_age"):
+        add_session_middleware(
+            FastAPI(),
+            secret_key="test-secret-key-with-more-than-32-characters",
+            max_age=None,  # type: ignore[arg-type]
+        )
+
+
+def test_time_limits_that_are_whole_numbers_are_accepted() -> None:
+    """Positive whole numbers of seconds are the correct form."""
+    add_session_middleware(
+        FastAPI(),
+        secret_key="test-secret-key-with-more-than-32-characters",
+        max_age=int(timedelta(hours=1).total_seconds()),
+        idle_timeout=int(timedelta(minutes=15).total_seconds()),
+    )
