@@ -199,6 +199,10 @@ Some things to know about the shared session:
   with `_state_oidc_`. Do not use these keys.
 - Sign-in and sign-out remove all your values from the session. Thus a value of a visitor does not
   pass to the user who signs in, and no value stays after sign-out.
+- The end of the session of a user also removes all your values. The session ends after `max_age`,
+  after the `idle_timeout`, and when you change the provider. fastgate removes the values at the
+  next request of that browser, before your route runs.
+- The values of a visitor who did not sign in stay until the cookie ends.
 - The cookie is signed, not encrypted, and a browser accepts about 4 KB. Keep your values small, and
   do not put secrets in them.
 
