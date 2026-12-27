@@ -3,6 +3,7 @@
 import httpx2
 from authlib.common.errors import AuthlibBaseError
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import ValidationError
 from starlette.responses import RedirectResponse
 
 from fastgate._session import clear_user, save_user
@@ -67,7 +68,13 @@ def create_router(
         claims = token.get("userinfo")
         if claims is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
-        await save_user(request, User.from_claims(claims))
+        try:
+            user = User.from_claims(claims)
+        except ValidationError as error:
+            raise _rejected(
+                400, "invalid_claim", "A claim in the ID token has the wrong type or is empty."
+            ) from error
+        await save_user(request, user)
         return RedirectResponse(after_login, status_code=303)
 
     @router.post("/logout")

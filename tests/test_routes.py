@@ -432,6 +432,21 @@ async def test_callback_with_metadata_without_a_jwks_uri_is_a_bad_gateway(
     assert error_of(response) == "invalid_provider_response"
 
 
+@pytest.mark.parametrize(
+    ("claim", "value"),
+    [("sub", 12345), ("sub", ""), ("email", ["ada@example.com"]), ("name", {"first": "Ada"})],
+)
+async def test_callback_with_a_claim_of_the_wrong_type_is_rejected(
+    claim: str, value: object, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A claim that is not text, or an empty subject, does not sign the user in."""
+    idp.claims[claim] = value
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "invalid_claim"
+    assert "fastgate_session" not in browser.cookies
+
+
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
     """A protected route returns the user after sign-in, and 401 after sign-out."""
     await browser.get(await sign_in())
