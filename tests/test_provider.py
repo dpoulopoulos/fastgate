@@ -1,7 +1,10 @@
 """Tests for provider discovery, with a mocked HTTP transport."""
 
+import ssl
 from collections.abc import Callable
+from typing import Any
 
+import httpcore2
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
@@ -310,3 +313,41 @@ async def test_two_sign_ins_can_share_one_transport(
         second_url = idp.authorize((await second.get("/auth/login")).headers["location"])
         assert (await first.get(first_url)).status_code == 303
         assert (await second.get(second_url)).status_code == 303
+
+
+async def test_login_makes_no_new_tls_context(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A TLS context reads the CA certificates from the disk, which blocks the other requests."""
+    provider = Provider(make_config())
+    # Put the metadata in the cache, so that the sign-in route sends no request.
+    provider.client._update_server_metadata(dict(idp.metadata))
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    app.include_router(create_router(provider), prefix="/auth")
+    made: list[ssl.SSLContext] = []
+    make_context = httpcore2.default_ssl_context
+
+    def count_context(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+        made.append(make_context(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(httpcore2, "default_ssl_context", count_context)
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        for _ in range(3):
+            assert (await c.get("/auth/login")).status_code == 302
+    assert made == []
+
+
+def test_provider_makes_its_tls_context_one_time(
+    make_config: Callable[..., ProviderConfig],
+) -> None:
+    """Without a transport of the caller, all the HTTP clients share one TLS context."""
+    provider = Provider(make_config())
+    assert isinstance(provider.client.client_kwargs["verify"], ssl.SSLContext)
+
+
+def test_provider_makes_no_tls_context_for_the_transport_of_the_caller(provider: Provider) -> None:
+    """The transport of the caller has its own TLS settings."""
+    assert "verify" not in provider.client.client_kwargs
