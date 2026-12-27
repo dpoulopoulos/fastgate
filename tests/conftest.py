@@ -50,6 +50,7 @@ class FakeIdP:
     """A fake OIDC provider that signs users in and counts the requests it receives.
 
     Attributes:
+        issuer: The issuer URL of the fake.
         discovery_url: The URL of the discovery document.
         jwks_url: The URL of the signing keys.
         token_url: The URL of the token endpoint.
@@ -74,17 +75,22 @@ class FakeIdP:
         deny: If true, the user cancels the sign-in at the authorization endpoint.
     """
 
-    discovery_url = f"{ISSUER}/.well-known/openid-configuration"
-    jwks_url = f"{ISSUER}/jwks"
-    authorize_url = f"{ISSUER}/authorize"
-    token_url = f"{ISSUER}/token"
-    userinfo_url = f"{ISSUER}/userinfo"
     jwks: dict[str, Any] = {"keys": [SIGNING_KEY.as_dict(private=False)]}
 
-    def __init__(self) -> None:
-        """Create a fake provider with valid metadata and no calls."""
+    def __init__(self, issuer: str = ISSUER) -> None:
+        """Create a fake provider with valid metadata and no calls.
+
+        Args:
+            issuer: The issuer URL. A fake behind a real HTTP server has its own.
+        """
+        self.issuer = issuer
+        self.discovery_url = f"{issuer}/.well-known/openid-configuration"
+        self.jwks_url = f"{issuer}/jwks"
+        self.authorize_url = f"{issuer}/authorize"
+        self.token_url = f"{issuer}/token"
+        self.userinfo_url = f"{issuer}/userinfo"
         self.metadata: dict[str, Any] = {
-            "issuer": ISSUER,
+            "issuer": issuer,
             "authorization_endpoint": self.authorize_url,
             "token_endpoint": self.token_url,
             "userinfo_endpoint": self.userinfo_url,
@@ -112,7 +118,7 @@ class FakeIdP:
 
     def move_token_endpoint(self) -> None:
         """Move the token endpoint to a new URL. The old URL answers 404."""
-        self.token_url = f"{ISSUER}/token-2"
+        self.token_url = f"{self.issuer}/token-2"
         self.metadata["token_endpoint"] = self.token_url
 
     def authorize(self, authorization_url: str) -> str:
@@ -181,7 +187,7 @@ class FakeIdP:
             return httpx2.Response(400, json={"error": "invalid_grant"})
         now = int(time.time())
         claims = {
-            "iss": ISSUER,
+            "iss": self.issuer,
             "sub": "user-1",
             "aud": sign_in["client_id"],
             "exp": now + 300,
