@@ -11,6 +11,7 @@ from fastgate._session import (
     IDLE_TIMEOUT_SCOPE_KEY,
     MAX_AGE_SCOPE_KEY,
     SESSION_LIFETIME,
+    end_invalid_session,
     record_activity,
 )
 
@@ -21,11 +22,12 @@ SESSION_COOKIE = "fastgate_session"
 _MIN_SECRET_KEY_LENGTH = 32
 
 
-class _ActivityRecorder:
-    """An ASGI application that records the activity of the user, then calls the next one.
+class _SessionKeeper:
+    """An ASGI application that puts the session in order, then calls the next one.
 
     It runs inside the session middleware, after Starlette read the session
-    from the cookie, and before the route.
+    from the cookie, and before the route. It removes the values of a session
+    that ended. With an idle timeout, it also records the activity of the user.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -33,7 +35,8 @@ class _ActivityRecorder:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Save the time of this request in the session, then call the next application."""
+        """End a session that is not valid, save the time of this request, then continue."""
+        end_invalid_session(scope)
         record_activity(scope)
         await self.app(scope, receive, send)
 
@@ -59,10 +62,10 @@ class _SessionMiddleware(SessionMiddleware):
     ) -> None:
         """Keep the idle timeout, and give the other options to Starlette.
 
-        With an idle timeout, each request goes through `_ActivityRecorder`.
+        Each request goes through `_SessionKeeper`.
         """
         super().__init__(
-            app if idle_timeout is None else _ActivityRecorder(app),
+            _SessionKeeper(app),
             secret_key=secret_key,
             session_cookie=session_cookie,
             max_age=max_age,

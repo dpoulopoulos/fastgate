@@ -61,14 +61,19 @@ async def save_user(request: Request, user: User) -> None:
 
     With an idle timeout, the sign-in is the first activity of the user.
     """
-    for key in list(request.session):
-        if not key.startswith(_SIGN_IN_PREFIX):
-            del request.session[key]
+    _remove_values(request.session)
     now = int(time.time())
     saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
     if _idle_timeout(request.scope) is not None:
         saved[_LAST_SEEN] = now
     request.session[_KEY] = saved
+
+
+def _remove_values(session: dict[str, object]) -> None:
+    """Remove the user and the values of the application. Keep the sign-ins in progress."""
+    for key in list(session):
+        if not key.startswith(_SIGN_IN_PREFIX):
+            del session[key]
 
 
 def _lifetime(request: Request) -> int:
@@ -120,6 +125,24 @@ def record_activity(scope: Scope) -> None:
         session[_KEY] = {**saved, _LAST_SEEN: int(time.time())}
 
 
+def end_invalid_session(scope: Scope) -> None:
+    """Remove the values of a session that has a user who is not signed in now.
+
+    The session middleware calls this for each request, before the route. A
+    time limit or a change of the provider ends a session without a request
+    of the user. Without this, the values that the application saved for the
+    user stay in the cookie, and the next person at the browser can get them.
+
+    The values of a visitor who did not sign in stay. The sign-ins in
+    progress also stay, so that a new sign-in can finish.
+    """
+    session = scope.get("session")
+    if not isinstance(session, dict) or _KEY not in session:
+        return
+    if _valid_user(session[_KEY], scope) is None:
+        _remove_values(session)
+
+
 async def load_user(connection: HTTPConnection) -> User | None:
     """Return the signed-in user, or `None` if there is no valid session.
 
@@ -134,15 +157,19 @@ async def load_user(connection: HTTPConnection) -> User | None:
     Args:
         connection: The HTTP request or the WebSocket connection of the user.
     """
-    saved = connection.session.get(_KEY)
-    if not isinstance(saved, dict) or not _is_live(saved, connection.scope):
+    return _valid_user(connection.session.get(_KEY), connection.scope)
+
+
+def _valid_user(saved: object, scope: Scope) -> User | None:
+    """Return the user of a saved session, or `None` if the session is not valid."""
+    if not isinstance(saved, dict) or not _is_live(saved, scope):
         return None
     fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _LAST_SEEN)}
     try:
         user = User.model_validate(fields)
     except ValidationError:
         return None
-    issuers = configured_issuers(connection)
+    issuers = _configured_issuers(scope)
     # An application without the fastgate routes has no provider to compare with.
     if issuers and user.issuer not in issuers:
         return None
@@ -151,7 +178,12 @@ async def load_user(connection: HTTPConnection) -> User | None:
 
 def configured_issuers(connection: HTTPConnection) -> set[str]:
     """Return the issuers of the providers that have routes in the application."""
-    app = connection.scope.get(APP_SCOPE_KEY) or connection.scope.get("app")
+    return _configured_issuers(connection.scope)
+
+
+def _configured_issuers(scope: Scope) -> set[str]:
+    """Return the issuers of the providers that have routes in the application of the scope."""
+    app = scope.get(APP_SCOPE_KEY) or scope.get("app")
     return set(_issuers_of(getattr(app, "routes", ())))
 
 
