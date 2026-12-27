@@ -87,6 +87,20 @@ Some things to know:
 - An application that has no fastgate routes cannot do this check. This is the case for a second
   service that only reads the cookie of the first one. It accepts a session from each issuer.
 
+### Changes at the Provider
+
+fastgate reads the metadata and the signing keys of the provider at the first sign-in, and keeps
+them in memory. You do not restart the application when the provider changes them:
+
+- After 24 hours, fastgate reads the two again at the next sign-in.
+- If an ID token has an unknown key ID or a wrong signature, fastgate reads the signing keys again
+  and checks the token one more time. It does this at most one time per minute.
+- If the provider does not answer, or its new metadata is not valid, fastgate continues with the old
+  values. It writes a warning to the logger `fastgate`, and tries again after one minute.
+
+A change to the URL of an endpoint can thus need 24 hours to reach fastgate. A restart reads the
+new metadata immediately.
+
 ## Session Settings
 
 `add_session_middleware` adds the cookie that keeps the user signed in.

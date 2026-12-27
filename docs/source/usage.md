@@ -210,7 +210,7 @@ to the logger with the name `fastgate`:
 | Level | When |
 | --- | --- |
 | `ERROR` | The status is `502`. The record has the traceback of the cause, for example a TLS error or a timeout. |
-| `WARNING` | The callback route rejected a sign-in, for example with `bad_signature` or `invalid_client`. |
+| `WARNING` | The callback route rejected a sign-in, for example with `bad_signature` or `invalid_client`. Or fastgate could not read the provider metadata again after 24 hours, and continues with the old metadata. |
 | `INFO` | The user cancelled the sign-in at the provider (`access_denied`). |
 
 The records do not hold the code, the `state`, a token, or the client secret.
