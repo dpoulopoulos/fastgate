@@ -103,6 +103,7 @@ add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 | --- | --- | --- |
 | `secret_key` | (required) | The key that signs the cookie. It must have 32 or more characters. Keep it secret. |
 | `max_age` | `28800` (8 hours) | The lifetime of the session, in seconds, from the sign-in. No later request makes it longer. |
+| `idle_timeout` | `None` (no idle timeout) | The longest time between two requests of a signed-in user, in seconds. After that time with no request, the user is signed out. |
 | `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. |
 
 Some things to know about the session:
@@ -114,6 +115,32 @@ Some things to know about the session:
   sign-in route, or a route of yours that writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
+
+### Idle Timeout
+
+An idle timeout signs out a user who makes no request for a set time. An active user stays signed
+in until the end of the session. This example signs out a user after 15 minutes with no request:
+
+```python
+add_session_middleware(
+    app,
+    secret_key=os.environ["SESSION_SECRET"],
+    idle_timeout=15 * 60,
+)
+```
+
+Some things to know about the idle timeout:
+
+- Each request of a signed-in user is activity, also a request to a route without `current_user`.
+  A page that calls your application in the background thus keeps the user signed in.
+- The session saves the time of the last request. Thus each answer to a signed-in user has a
+  `Set-Cookie` header.
+- Activity does not move the end of the session. The session still ends `max_age` seconds after the
+  sign-in, and at most after 8 hours.
+- An `idle_timeout` longer than `max_age` has no effect.
+- When you set `idle_timeout` for the first time, the users who are signed in at that moment are
+  signed out. Their sessions do not have the time of the last request.
+- `add_session_middleware` raises a `ValueError` if `idle_timeout` is zero or less.
 
 The secret key is the only protection of the session. A person who knows it can make a valid session
 for each user. For this reason, `add_session_middleware` raises a `ValueError` if the key has fewer
