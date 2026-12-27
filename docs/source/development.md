@@ -37,7 +37,7 @@ user:~$ uv run pytest
 
 ```{note}
 The tests need no network and no real provider. They use a fake OIDC provider that runs in the same
-process.
+process. One test file starts an HTTP server on `127.0.0.1`, to test the default HTTP client.
 ```
 
 ## Build the Documentation
