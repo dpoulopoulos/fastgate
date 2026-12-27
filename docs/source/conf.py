@@ -30,7 +30,3 @@ myst_heading_anchors = 3
 
 html_theme = "sphinx_rtd_theme"
 # html_static_path = ['_static']
-
-html_js_files = [
-    "https://kit.fontawesome.com/a5cfa99c7d.js",
-]

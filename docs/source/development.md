@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-code"></i> Development
+# <span class="fa fa-code"></span> Development
 
 This page shows you how to work on fastgate itself.
 

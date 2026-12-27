@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-flask"></i> Example Application
+# <span class="fa fa-flask"></span> Example Application
 
 The repository has a small application that you can run. It has a home page, a protected page, and
 a sign-out button. You can find it in
