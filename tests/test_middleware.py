@@ -1,5 +1,6 @@
 """Tests for the session cookie defaults."""
 
+import secrets
 from collections.abc import Awaitable, Callable
 
 import httpx2
@@ -68,10 +69,31 @@ async def test_request_after_sign_in_does_not_renew_the_cookie(
     assert "set-cookie" not in response.headers
 
 
-def test_empty_secret_key_is_rejected() -> None:
-    """With an empty secret key, anybody can forge a session."""
-    with pytest.raises(ValueError, match="secret_key"):
-        add_session_middleware(FastAPI(), secret_key="")
+@pytest.mark.parametrize(
+    "secret_key",
+    ["", " ", "x", "<a-long-random-text>", "a-long-random-text", "k" * 31],
+)
+def test_weak_secret_key_is_rejected(secret_key: str) -> None:
+    """With a key that is easy to find, anybody can forge a session."""
+    with pytest.raises(ValueError, match="secret_key must have 32 or more characters"):
+        add_session_middleware(FastAPI(), secret_key=secret_key)
+
+
+def test_weak_secret_key_error_shows_how_to_make_a_key() -> None:
+    """The message gives the command, and it does not show the key."""
+    with pytest.raises(ValueError, match="secrets.token_urlsafe") as error:
+        add_session_middleware(FastAPI(), secret_key="my-short-key")
+    assert "my-short-key" not in str(error.value)
+
+
+def test_secret_key_of_the_minimum_length_is_accepted() -> None:
+    """A key of 32 characters is long enough."""
+    add_session_middleware(FastAPI(), secret_key="k" * 32)
+
+
+def test_secret_key_from_the_documented_command_is_accepted() -> None:
+    """The command in the documentation makes a key that fastgate accepts."""
+    add_session_middleware(FastAPI(), secret_key=secrets.token_urlsafe(32))
 
 
 def test_second_session_middleware_is_rejected() -> None:
