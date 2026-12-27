@@ -211,6 +211,14 @@ async def test_session_without_an_issuer_gives_no_user(request_with_session: Any
     assert await load_user(request_with_session) is None
 
 
+async def test_sign_out_removes_the_values_of_the_application(request_with_session: Any) -> None:
+    """A value that the application saved after sign-in does not stay after sign-out."""
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    request_with_session.session["cart"] = ["book"]
+    await clear_user(request_with_session)
+    assert request_with_session.session == {}
+
+
 async def test_cleared_user_cannot_be_loaded(request_with_session: Any) -> None:
     """Sign-out removes the user and all other session values."""
     await save_user(request_with_session, User.from_claims(CLAIMS))
