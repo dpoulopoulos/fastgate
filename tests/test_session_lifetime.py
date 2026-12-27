@@ -5,6 +5,7 @@ from typing import Annotated
 
 import httpx2
 import pytest
+from conftest import Clock
 from fastapi import Depends, FastAPI, Request
 
 from fastgate import Provider, User, add_session_middleware, create_router, current_user
@@ -15,25 +16,6 @@ SignIn = Callable[[], Awaitable[str]]
 
 MAX_AGE = 900
 EIGHT_HOURS = 8 * 60 * 60
-
-
-class Clock:
-    """The time that the application, the fake provider, and the browser see."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Stop the time at a fixed moment."""
-        self.now = 1_800_000_000.0
-        monkeypatch.setattr("time.time", lambda: self.now)
-
-    def advance(self, seconds: float) -> None:
-        """Move the time forward."""
-        self.now += seconds
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
-    """Return a clock that the test moves."""
-    return Clock(monkeypatch)
 
 
 @pytest.fixture

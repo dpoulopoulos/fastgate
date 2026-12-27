@@ -215,6 +215,25 @@ class FakeIdP:
         return challenge == sign_in["code_challenge"]
 
 
+class Clock:
+    """The time that the application, the fake provider, and the browser see."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Stop the time at a fixed moment."""
+        self.now = 1_800_000_000.0
+        monkeypatch.setattr("time.time", lambda: self.now)
+
+    def advance(self, seconds: float) -> None:
+        """Move the time forward."""
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Return a clock that the test moves."""
+    return Clock(monkeypatch)
+
+
 def _merge(values: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     """Return `values` with the overrides applied. The override `None` removes a key."""
     merged = {**values, **overrides}
