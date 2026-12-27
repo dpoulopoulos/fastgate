@@ -47,6 +47,21 @@ async def test_login_sends_the_correct_parameters(browser: httpx2.AsyncClient) -
     assert params["code_challenge"]
 
 
+async def test_login_sends_the_configured_scopes(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """The redirect asks for the scopes of the configuration, not for the default ones."""
+    config = make_config(scopes=("openid", "groups"))
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    app.include_router(create_router(provider), prefix="/auth")
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        response = await c.get("/auth/login")
+    assert parse_qs(urlsplit(response.headers["location"]).query)["scope"] == ["openid groups"]
+
+
 async def test_login_does_not_send_secrets(browser: httpx2.AsyncClient) -> None:
     """The client secret and the PKCE verifier do not go into the URL."""
     response = await browser.get("/auth/login")
