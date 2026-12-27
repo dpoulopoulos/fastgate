@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
+from authlib.integrations.starlette_client import OAuthError
 from conftest import OTHER_KEY, ROTATED_KEY, Clock, FakeIdP
 from fastapi import FastAPI
 
@@ -253,6 +254,27 @@ async def test_sign_in_works_after_the_provider_corrects_its_metadata(
     idp.metadata = correct
     assert (await browser.get(await sign_in())).status_code == 303
     assert (await browser.get("/me")).status_code == 200
+
+
+async def test_login_with_an_issuer_that_differs_only_in_a_slash_is_a_bad_gateway(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """The issuer must be exactly the one that the provider publishes.
+
+    With another issuer in the session, `current_user` would refuse each user
+    after a sign-in that looked correct.
+    """
+    config = make_config(issuer=f"{idp.metadata['issuer']}/")
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    app.include_router(create_router(provider), prefix="/auth")
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        response = await c.get("/auth/login")
+    assert idp.calls == [idp.discovery_url]
+    assert response.status_code == 502
+    assert error_of(response) == "mismatching_issuer"
 
 
 async def test_failed_login_does_not_start_a_session(
@@ -689,6 +711,36 @@ async def test_failed_login_is_logged_with_its_cause(
     assert isinstance(record.exc_info[1], httpx2.ConnectError)
 
 
+@pytest.mark.parametrize(
+    ("change", "error", "cause"),
+    [
+        (lambda idp: idp.responses.update({idp.discovery_url: HTML_PAGE}), "invalid", ValueError),
+        (
+            lambda idp: idp.metadata.update(issuer="https://evil.example.com"),
+            "mismatching",
+            OAuthError,
+        ),
+    ],
+    ids=["answer not usable", "error of Authlib"],
+)
+async def test_each_bad_gateway_is_logged_with_its_cause(
+    change: Callable[[FakeIdP], None],
+    error: str,
+    cause: type[Exception],
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The record of a 502 has the traceback of the cause, for each type of failure."""
+    change(idp)
+    assert (await browser.get("/auth/login")).status_code == 502
+    (record,) = caplog.records
+    assert record.levelno == logging.ERROR
+    assert error in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], cause)
+
+
 async def test_rejected_callback_is_logged_as_a_warning(
     browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -864,6 +916,18 @@ async def test_callback_without_a_userinfo_endpoint_signs_in_without_the_claims(
     idp.claims.update(email=None, name=None)
     await browser.get(await sign_in())
     assert (await browser.get("/me")).json() == {**ADA, "email": None, "name": None}
+
+
+@pytest.mark.parametrize("claim", ["email", "name"])
+async def test_callback_signs_in_a_user_with_a_claim_that_no_source_has(
+    claim: str, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A user with no name at the provider can sign in, and the name is `None`."""
+    idp.claims[claim] = None
+    idp.userinfo[claim] = None
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert idp.calls[-1] == idp.userinfo_url
+    assert (await browser.get("/me")).json() == {**ADA, claim: None}
 
 
 async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requested(
