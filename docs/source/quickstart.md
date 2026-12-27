@@ -149,7 +149,13 @@ the `Secure` flag, and that is the default.
 1. Open <http://localhost:8000/me> again. Now the answer is your user:
 
     ```json
-    {"id": "1234567890", "email": "ada@example.com", "name": "Ada Lovelace"}
+    {
+      "id": "1234567890",
+      "issuer": "https://accounts.google.com",
+      "email": "ada@example.com",
+      "name": "Ada Lovelace",
+      "email_verified": true
+    }
     ```
 
 That is all. Your application knows who the user is. 🎉
