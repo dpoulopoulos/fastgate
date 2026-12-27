@@ -61,6 +61,41 @@ async def reports() -> list[str]:
 app.include_router(private)
 ```
 
+### WebSocket Routes
+
+`current_user` also protects a WebSocket route. Use it in the same two ways:
+
+```python
+from typing import Annotated
+
+from fastapi import Depends, WebSocket, WebSocketException
+
+from fastgate import User, current_user
+
+ALLOWED_ORIGINS = {"https://app.example.com"}
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket, user: Annotated[User, Depends(current_user)]) -> None:
+    if websocket.headers.get("origin") not in ALLOWED_ORIGINS:
+        raise WebSocketException(code=1008)
+    await websocket.accept()
+    await websocket.send_text(f"Hello, {user.name}")
+```
+
+If nobody is signed in, the connection does not open, and the browser gets the status 401.
+
+Check the `Origin` header before you accept the connection, as the example does. `current_user` does
+not check it. The browser also sends the session cookie when a page on a different subdomain of your
+site opens the connection, and CORS does not apply to a WebSocket. Without the check, that page can
+use the connection as the signed-in user. Put the origins of your own pages in `ALLOWED_ORIGINS`.
+
+fastgate checks the user only when the connection opens. A connection that is open stays open after
+the session ends or the user signs out. If this is important for you, close the connection after a
+time limit.
+
+Do not read the user from `websocket.session` directly. That skips the checks of `current_user`.
+
 ## The User
 
 A `User` has five fields:
