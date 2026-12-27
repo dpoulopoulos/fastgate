@@ -1,8 +1,16 @@
 """Configuration for one OIDC provider."""
 
-from typing import Annotated
+from typing import Annotated, Any, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import (
+    Field,
+    ModelWrapValidatorHandler,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _NonEmptyStr = Annotated[str, Field(min_length=1)]
@@ -23,7 +31,11 @@ class ProviderConfig(BaseSettings):
             environment, this is a JSON list.
     """
 
-    model_config = SettingsConfigDict(env_prefix="FASTGATE_", frozen=True)
+    # pydantic puts the input values in the text of a validation error. At
+    # that point the client secret is still plain text, so hide the values.
+    model_config = SettingsConfigDict(
+        env_prefix="FASTGATE_", frozen=True, hide_input_in_errors=True
+    )
 
     issuer: _NonEmptyStr
     client_id: _NonEmptyStr
@@ -38,6 +50,33 @@ class ProviderConfig(BaseSettings):
         if "openid" not in scopes:
             raise ValueError("scopes must include 'openid'")
         return scopes
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _hide_input_values(cls, values: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        """Keep the input values out of a validation error.
+
+        `hide_input_in_errors` hides the values only in the text of the
+        error. This also removes them from `errors()` and `json()`, which a
+        log tool can use.
+
+        Raises:
+            pydantic.ValidationError: If a setting is missing or not valid.
+                The error gives the field and the cause, but no values.
+        """
+        try:
+            return handler(values)
+        except ValidationError as error:
+            details = [
+                InitErrorDetails(
+                    type=line["type"], loc=line["loc"], input=None, ctx=line.get("ctx", {})
+                )
+                for line in error.errors(include_url=False)
+            ]
+            # `from None`, because the first error holds the values.
+            raise ValidationError.from_exception_data(
+                error.title, details, hide_input=True
+            ) from None
 
     @property
     def discovery_url(self) -> str:
