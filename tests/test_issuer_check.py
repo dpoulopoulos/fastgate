@@ -6,8 +6,9 @@ from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import ISSUER
+from conftest import ISSUER, FakeIdP
 from fastapi import APIRouter, Depends, FastAPI
+from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import Receive, Scope, Send
 
 from fastgate import (
@@ -164,3 +165,31 @@ async def test_sign_in_reports_that_the_check_cannot_work(
             response = await c.get("/auth/login")
     assert response.status_code == 302
     assert "cannot find its routes" in caplog.text
+
+
+def starlette_app(provider: Provider) -> FastAPI:
+    """Return an application with the `SessionMiddleware` of Starlette, not the one of fastgate."""
+    app = FastAPI()
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key="test-secret-key-with-more-than-32-characters",
+        session_cookie="fastgate_session",
+        https_only=True,
+    )
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+    return app
+
+
+@pytest.mark.parametrize(("issuer", "status"), [(ISSUER, 200), (OTHER_ISSUER, 401)])
+async def test_issuer_check_works_with_the_session_middleware_of_starlette(
+    issuer: str, status: int, idp: FakeIdP, provider: Provider, make_config: MakeConfig
+) -> None:
+    """The check does not need the middleware of fastgate to find the providers."""
+    transport = httpx2.ASGITransport(app=starlette_app(provider))
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        response = await c.get(idp.authorize((await c.get("/auth/login")).headers["location"]))
+        assert response.status_code == 303
+        assert (await c.get("/me")).status_code == 200
+        after_restart = starlette_app(Provider(make_config(issuer=issuer)))
+        assert await status_of_me(after_restart, c) == status
