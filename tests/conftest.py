@@ -57,6 +57,7 @@ class FakeIdP:
         token_response: Fields to add to the token response, or to replace. The
             value `None` removes a field.
         token_requests: The form fields of each token request, in order.
+        token_headers: The headers of each token request, in order.
         userinfo: Claims to add to the UserInfo response, or to replace. The
             value `None` removes a claim.
         down: If true, the fake answers each request with the status 503.
@@ -87,6 +88,7 @@ class FakeIdP:
         self.claims: dict[str, Any] = {}
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
+        self.token_headers: list[httpx2.Headers] = []
         self.userinfo: dict[str, Any] = {}
         self.down = False
         self.unreachable = False
@@ -146,6 +148,7 @@ class FakeIdP:
         """Exchange a code for tokens, as the token endpoint does."""
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         self.token_requests.append(form)
+        self.token_headers.append(request.headers)
         sign_in = self._codes.pop(form.get("code", ""), None)
         if sign_in is None or not self._pkce_matches(sign_in, form):
             return httpx2.Response(400, json={"error": "invalid_grant"})
