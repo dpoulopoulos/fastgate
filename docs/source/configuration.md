@@ -90,6 +90,35 @@ Some things to know about the session:
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
 
+### Your Own Session Values
+
+Starlette has only one session for each request. fastgate shares it with your application, so you
+can keep your own values in `request.session`:
+
+```python
+@app.post("/cart")
+async def add_to_cart(request: Request) -> None:
+    request.session["cart"] = ["book"]
+```
+
+Some things to know about the shared session:
+
+- Do not add a `SessionMiddleware` of your own. `add_session_middleware` raises a `RuntimeError` if
+  the application already has one.
+- fastgate keeps the user in the key `_fastgate_user`, and the sign-in values in keys that start
+  with `_state_oidc_`. Do not use these keys.
+- Sign-in and sign-out remove all your values from the session. Thus a value of a visitor does not
+  pass to the user who signs in, and no value stays after sign-out.
+- The cookie is signed, not encrypted, and a browser accepts about 4 KB. Keep your values small, and
+  do not put secrets in them.
+
+fastgate cannot find these two cases, so you must prevent them:
+
+- A `SessionMiddleware` that you add after the call to `add_session_middleware`.
+- A mounted sub-application with its own `SessionMiddleware`, for example an admin panel. When it
+  writes to its session, it replaces the content of the `fastgate_session` cookie, and the user is
+  signed out.
+
 ```{warning}
 Do not put the secret key in your code. Read it from an environment variable or from a secret store.
 ```
