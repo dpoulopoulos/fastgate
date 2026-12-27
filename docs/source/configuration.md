@@ -162,15 +162,23 @@ Some things to know about the idle timeout:
 
 - Each request of a signed-in user is activity, also a request to a route without `current_user`.
   A page that calls your application in the background thus keeps the user signed in.
-- The session saves the time of the last request. Thus each answer to a signed-in user has a
-  `Set-Cookie` header.
+- fastgate keeps the time of the last request in a second cookie. Its name is `fastgate_activity_`
+  and the ID of the session. It is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`, and it holds
+  only the ID and the time. Each answer to a signed-in user has a `Set-Cookie` header for it.
+- The session cookie does not go back with each answer. Thus an answer that arrives late, for
+  example from a slow report, cannot put an old session back after a sign-out.
+- A session is live only with the two cookies. Each sign-in makes a new ID, so the time of one
+  session does not count for another one.
+- The time of the last request is the time of the answer. A request that runs for a long time is
+  thus activity until it ends.
 - An open WebSocket connection is not activity. A cookie goes only with an HTTP answer, so the
   session cannot save the time of a WebSocket message.
 - Activity does not move the end of the session. The session still ends `max_age` seconds after the
   sign-in, and at most after 8 hours.
 - An `idle_timeout` longer than `max_age` has no effect.
 - When you set `idle_timeout` for the first time, the users who are signed in at that moment are
-  signed out. Their sessions do not have the time of the last request.
+  signed out. Their sessions do not have an ID. The same occurs one time when you update from a
+  version of fastgate that kept the time in the session cookie.
 
 The secret key is the only protection of the session. A person who knows it can make a valid session
 for each user. For this reason, `add_session_middleware` raises a `ValueError` if the key has fewer
@@ -203,6 +211,10 @@ Some things to know about the shared session:
   after the `idle_timeout`, and when you change the provider. fastgate removes the values at the
   next request of that browser, before your route runs.
 - The values of a visitor who did not sign in stay until the cookie ends.
+- A route that writes to the session sends the full session cookie again, with the content from
+  the start of the request. If such a route is slow, its answer can replace a change that another
+  request made in the meantime, for example a sign-out. This is a limit of a session in a cookie.
+  Do not write to the session in a slow route.
 - The cookie is signed, not encrypted, and a browser accepts about 4 KB. Keep your values small, and
   do not put secrets in them.
 

@@ -39,6 +39,9 @@ For the session, fastgate:
 - Ends each session at a fixed time after sign-in: after `max_age`, and at most after 8 hours. No
   later request moves this time.
 - Signs out a user who makes no request for the `idle_timeout`, if you set one.
+- Keeps the time of the last request in a second signed cookie, if you set an `idle_timeout`. Thus
+  an answer to a signed-in user does not send the session again, and a late answer cannot undo a
+  sign-out.
 - Accepts a session only from a provider of the application. After you change the provider, the
   users of the old provider are signed out.
 - Accepts sign-out only with `POST`.
