@@ -171,6 +171,29 @@ async def test_login_with_metadata_of_another_issuer_is_a_bad_gateway(
     assert error_of(response) == "mismatching_issuer"
 
 
+async def test_login_does_not_send_the_user_to_a_cleartext_endpoint(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """An HTTP authorization endpoint of an HTTPS issuer is refused before the redirect."""
+    idp.metadata["authorization_endpoint"] = "http://idp.example.com/authorize"
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "insecure_endpoint"
+    assert "location" not in response.headers
+
+
+async def test_login_with_a_cleartext_token_endpoint_sends_no_secret(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """The sign-in stops at the start, so the client secret never goes to an HTTP URL."""
+    idp.metadata["token_endpoint"] = "http://idp.example.com/token"
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "insecure_endpoint"
+    assert idp.calls == [idp.discovery_url]
+    assert idp.token_requests == []
+
+
 async def test_failed_login_does_not_start_a_session(
     idp: FakeIdP, browser: httpx2.AsyncClient
 ) -> None:

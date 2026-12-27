@@ -18,12 +18,14 @@ _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 # The ways that fastgate can send the client secret to the token endpoint, in
 # order of preference. The first one is the default of the specification.
 _TOKEN_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
+# The endpoints in the metadata that fastgate uses, or sends the user to.
+_ENDPOINTS = ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri")
 
 
 class _OIDCApp(StarletteOAuth2App):
     """An Authlib client that checks the answers of the provider and adapts to them.
 
-    It refuses a `jwks_uri` less secure than the issuer. It also refuses a
+    It refuses an endpoint less secure than the issuer. It also refuses a
     discovery document or a JWK set of the wrong shape, before Authlib reads it.
     It sends the client secret in a way that the provider accepts. It removes
     a `userinfo` field from the token response.
@@ -66,26 +68,44 @@ class _OIDCApp(StarletteOAuth2App):
         return jwk_set
 
     async def load_server_metadata(self) -> dict[str, Any]:
-        """Load the metadata, check its `jwks_uri`, and select the auth method.
+        """Load the metadata, check its endpoints, and select the auth method.
 
         Authlib calls this method before each request to the provider, so the
         check also protects the calls that Authlib makes itself.
 
         Raises:
-            OAuthError: If the issuer uses HTTPS and the `jwks_uri` does not,
-                or the provider accepts no auth method that fastgate supports.
+            OAuthError: If the issuer uses HTTPS and one of its endpoints does
+                not, or the provider accepts no auth method that fastgate
+                supports.
         """
         metadata = await super().load_server_metadata()
-        issuer = str(metadata.get("issuer", ""))
-        jwks_uri = str(metadata.get("jwks_uri", ""))
-        # `urlsplit` returns the scheme in lower case, so `HTTPS://` is HTTPS too.
-        if urlsplit(issuer).scheme == "https" and jwks_uri and urlsplit(jwks_uri).scheme != "https":
-            raise OAuthError(
-                error="insecure_jwks_uri",
-                description=f"The jwks_uri {jwks_uri!r} of issuer {issuer!r} must use HTTPS.",
-            )
+        _check_endpoints(metadata)
         self.client_kwargs["token_endpoint_auth_method"] = _token_auth_method(metadata)
         return metadata
+
+
+def _check_endpoints(metadata: dict[str, Any]) -> None:
+    """Check that no endpoint is less secure than the issuer.
+
+    The token endpoint gets the client secret, and the UserInfo endpoint gets
+    the access token. The user types a password at the authorization endpoint,
+    and the signing keys prove who the user is.
+
+    Raises:
+        OAuthError: If the issuer uses HTTPS and an endpoint does not.
+    """
+    issuer = str(metadata.get("issuer", ""))
+    # `urlsplit` returns the scheme in lower case, so `HTTPS://` is HTTPS too.
+    if urlsplit(issuer).scheme != "https":
+        # A local provider for development can use plain HTTP.
+        return
+    for name in _ENDPOINTS:
+        url = metadata.get(name)
+        if url is not None and urlsplit(str(url)).scheme != "https":
+            raise OAuthError(
+                error="insecure_endpoint",
+                description=f"The {name} {url!r} of issuer {issuer!r} must use HTTPS.",
+            )
 
 
 def _token_auth_method(metadata: dict[str, Any]) -> str:
@@ -183,7 +203,7 @@ class Provider:
         Raises:
             authlib.integrations.starlette_client.OAuthError: If the issuer in
                 the document is not the configured issuer, or the issuer uses
-                HTTPS and its `jwks_uri` does not.
+                HTTPS and one of its endpoints does not.
             httpx2.HTTPError: If the discovery request fails.
             ValueError: If the discovery document is not a JSON object.
         """
