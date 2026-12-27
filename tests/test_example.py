@@ -1,6 +1,7 @@
 """Tests for the example application in `examples/`.
 
-They keep the example, and thus the documentation, in step with the library.
+They keep the example in step with the library. See `test_docs_code.py` for
+the code of the README and the quick start.
 """
 
 import httpx2
