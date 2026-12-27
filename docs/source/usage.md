@@ -148,3 +148,24 @@ not cause the error:
 | --- | --- |
 | `mismatching_issuer` | The issuer in the provider metadata is not the issuer in your configuration. |
 | `insecure_jwks_uri` | The issuer uses HTTPS, but the URL of its signing keys does not. |
+
+## Logs
+
+The user sees only the status and the error code. fastgate writes the cause of each failed sign-in
+to the logger with the name `fastgate`:
+
+| Level | When |
+| --- | --- |
+| `ERROR` | The status is `502`. The record has the traceback of the cause, for example a TLS error or a timeout. |
+| `WARNING` | The callback route rejected a sign-in, for example with `bad_signature` or `invalid_client`. |
+| `INFO` | The user cancelled the sign-in at the provider (`access_denied`). |
+
+The records do not hold the code, the `state`, a token, or the client secret.
+
+To see the `INFO` records too, set the level of the logger:
+
+```python
+import logging
+
+logging.getLogger("fastgate").setLevel(logging.INFO)
+```
