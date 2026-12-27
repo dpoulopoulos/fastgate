@@ -10,7 +10,12 @@ from conftest import FakeIdP
 
 pytestmark = pytest.mark.anyio
 
-ADA = {"id": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+ADA = {
+    "id": "user-1",
+    "email": "ada@example.com",
+    "name": "Ada Lovelace",
+    "email_verified": None,
+}
 
 
 async def test_full_flow_sign_in_callback_protected_route_sign_out(

@@ -31,6 +31,28 @@ def test_user_email_and_name_are_optional() -> None:
     assert User.from_claims({"sub": "user-1"}) == User(id="user-1", email=None, name=None)
 
 
+@pytest.mark.parametrize(
+    ("claim", "expected"),
+    [(True, True), (False, False), ("true", True), ("false", False), ("TRUE", True)],
+)
+def test_user_tells_if_the_email_is_verified(claim: object, expected: bool) -> None:
+    """Some providers send the text `"true"` and not a boolean. Both are read."""
+    user = User.from_claims({**CLAIMS, "email_verified": claim})
+    assert user.email_verified is expected
+
+
+def test_user_without_the_email_verified_claim_does_not_say() -> None:
+    """The value `None` means that the provider did not say. It does not mean verified."""
+    assert User.from_claims(CLAIMS).email_verified is None
+
+
+@pytest.mark.parametrize("claim", ["yes", "1", "", 1, 0, ["true"]])
+def test_user_with_an_unclear_email_verified_claim_is_rejected(claim: object) -> None:
+    """A value that is not clearly true or false is not a guess that fastgate makes."""
+    with pytest.raises(ValidationError):
+        User.from_claims({**CLAIMS, "email_verified": claim})
+
+
 def test_user_is_immutable() -> None:
     """A route handler cannot change the user by accident."""
     user = User.from_claims(CLAIMS)
@@ -46,9 +68,15 @@ async def test_saved_user_can_be_loaded(request_with_session: Any) -> None:
 
 
 async def test_session_holds_only_a_few_claims_and_no_tokens(request_with_session: Any) -> None:
-    """The cookie is readable, so it holds only the ID, the email, the name, and the expiry."""
+    """The cookie is readable, so it holds only a few claims of the user, and the expiry."""
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    assert set(request_with_session.session["_fastgate_user"]) == {"id", "email", "name", "exp"}
+    assert set(request_with_session.session["_fastgate_user"]) == {
+        "id",
+        "email",
+        "name",
+        "email_verified",
+        "exp",
+    }
 
 
 async def test_save_user_removes_the_old_session_values(request_with_session: Any) -> None:
@@ -101,6 +129,30 @@ async def test_user_value_of_the_application_does_not_sign_anybody_in(
     """The application can use the key `user` for its own data. fastgate does not read it."""
     request_with_session.session["user"] = {"id": "user-1", "exp": 4_000_000_000}
     assert await load_user(request_with_session) is None
+
+
+async def test_session_from_before_email_verified_can_be_loaded(
+    request_with_session: Any,
+) -> None:
+    """A session that an older fastgate saved has no `email_verified`, and it is still valid."""
+    request_with_session.session["_fastgate_user"] = {
+        "id": "user-1",
+        "email": "ada@example.com",
+        "name": "Ada Lovelace",
+        "exp": 4_000_000_000,
+    }
+    user = await load_user(request_with_session)
+    assert user is not None
+    assert user.email_verified is None
+
+
+async def test_saved_user_keeps_email_verified(request_with_session: Any) -> None:
+    """The value goes into the session with the other fields."""
+    user = User.from_claims({**CLAIMS, "email_verified": False})
+    await save_user(request_with_session, user)
+    loaded = await load_user(request_with_session)
+    assert loaded is not None
+    assert loaded.email_verified is False
 
 
 async def test_cleared_user_cannot_be_loaded(request_with_session: Any) -> None:

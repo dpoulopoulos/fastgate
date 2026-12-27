@@ -481,7 +481,14 @@ async def test_callback_with_metadata_without_a_jwks_uri_is_a_bad_gateway(
 
 @pytest.mark.parametrize(
     ("claim", "value"),
-    [("sub", 12345), ("sub", ""), ("email", ["ada@example.com"]), ("name", {"first": "Ada"})],
+    [
+        ("sub", 12345),
+        ("sub", ""),
+        ("email", ["ada@example.com"]),
+        ("name", {"first": "Ada"}),
+        ("email_verified", "yes"),
+        ("email_verified", 1),
+    ],
 )
 async def test_callback_with_a_claim_of_the_wrong_type_is_rejected(
     claim: str, value: object, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
@@ -584,7 +591,12 @@ async def test_successful_sign_in_is_not_logged(
     assert caplog.records == []
 
 
-ADA = {"id": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+ADA = {
+    "id": "user-1",
+    "email": "ada@example.com",
+    "name": "Ada Lovelace",
+    "email_verified": None,
+}
 
 
 async def test_callback_gets_the_missing_claims_from_the_userinfo_endpoint(
@@ -613,6 +625,50 @@ async def test_callback_uses_userinfo_only_for_the_missing_claims(
     idp.userinfo["email"] = "other@example.com"
     await browser.get(await sign_in())
     assert (await browser.get("/me")).json() == ADA
+
+
+@pytest.mark.parametrize(
+    ("claim", "expected"),
+    [(True, True), (False, False), ("true", True), ("false", False), ("True", True), (None, None)],
+)
+async def test_callback_tells_if_the_email_is_verified(
+    claim: object, expected: object, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The application can tell a verified address from one that the user typed in."""
+    idp.claims["email_verified"] = claim
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json()["email_verified"] is expected
+
+
+async def test_callback_gets_email_verified_from_the_source_of_the_email(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An email from UserInfo is verified only if UserInfo says so."""
+    idp.claims.update(email=None, email_verified=True)
+    idp.userinfo["email_verified"] = False
+    await browser.get(await sign_in())
+    user = (await browser.get("/me")).json()
+    assert user["email"] == "ada@example.com"
+    assert user["email_verified"] is False
+
+
+async def test_callback_does_not_keep_email_verified_of_the_id_token_for_a_userinfo_email(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """If UserInfo gives the email and does not say that it is verified, nobody said so."""
+    idp.claims.update(email=None, email_verified=True)
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json()["email_verified"] is None
+
+
+async def test_callback_keeps_email_verified_of_the_id_token_for_its_own_email(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """UserInfo cannot change what the signed ID token says about its email."""
+    idp.claims.update(name=None, email_verified=False)
+    idp.userinfo["email_verified"] = True
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).json()["email_verified"] is False
 
 
 async def test_callback_rejects_userinfo_of_another_user(
@@ -646,7 +702,7 @@ async def test_callback_without_a_userinfo_endpoint_signs_in_without_the_claims(
     del idp.metadata["userinfo_endpoint"]
     idp.claims.update(email=None, name=None)
     await browser.get(await sign_in())
-    assert (await browser.get("/me")).json() == {"id": "user-1", "email": None, "name": None}
+    assert (await browser.get("/me")).json() == {**ADA, "email": None, "name": None}
 
 
 async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requested(
