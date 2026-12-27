@@ -20,7 +20,8 @@ At the callback, fastgate:
 - Exchanges the code for tokens, with the PKCE verifier and the client secret.
 - Validates the ID token: the signature, the issuer, the audience, the expiry time, the issue time,
   and the `nonce`.
-- Rejects a response with no ID token.
+- Rejects a response with no ID token. Only a validated ID token says who the user is. fastgate
+  ignores a `userinfo` field in the token response.
 - Deletes the sign-in values, when the provider returns a code. If the provider returns an error,
   the values stay in the cookie until they expire.
 
