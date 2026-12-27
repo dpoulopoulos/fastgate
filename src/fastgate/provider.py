@@ -326,6 +326,9 @@ class Provider:
     ) -> None:
         """Register the provider with Authlib. This does no network request.
 
+        Without a `transport`, this reads the CA certificates of the system
+        one time. A new CA certificate thus needs a restart.
+
         Args:
             config: The configuration of the provider.
             transport: An HTTP transport to use for all requests, for example
@@ -345,6 +348,12 @@ class Provider:
         }
         if transport is not None:
             client_kwargs["transport"] = _SharedTransport(transport)
+        else:
+            # Authlib makes a new HTTP client for each operation, also for the
+            # sign-in route when it sends no request. Without this, each
+            # client makes a TLS context, and reads the CA certificates from
+            # the disk. That blocks all the other requests of the process.
+            client_kwargs["verify"] = httpx2.create_ssl_context()
         self.client: StarletteOAuth2App = OAuth().register(
             _client_name(config),
             client_cls=_OIDCApp,
