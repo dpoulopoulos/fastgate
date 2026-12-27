@@ -117,6 +117,68 @@ def error_of(response: httpx2.Response) -> str:
     return error
 
 
+HTML_PAGE = httpx2.Response(200, html="<h1>Maintenance</h1>")
+
+
+async def test_login_when_the_provider_is_down_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A failed discovery request is not the fault of the user."""
+    idp.down = True
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "provider_unavailable"
+
+
+async def test_login_when_the_connection_fails_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A provider that fastgate cannot connect to gives the same error."""
+    idp.unreachable = True
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "provider_unavailable"
+
+
+async def test_login_with_metadata_that_is_not_json_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A discovery answer that fastgate cannot read has its own error code."""
+    idp.responses[idp.discovery_url] = HTML_PAGE
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+
+
+async def test_login_with_metadata_that_is_not_an_object_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A discovery answer of the wrong shape gives the same error as one that is not JSON."""
+    idp.responses[idp.discovery_url] = httpx2.Response(200, json=[])
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+
+
+async def test_login_with_metadata_of_another_issuer_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """Wrong metadata is not the fault of the user, so the status is not 400."""
+    idp.metadata["issuer"] = "https://evil.example.com"
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "mismatching_issuer"
+
+
+async def test_failed_login_does_not_start_a_session(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A sign-in that cannot start leaves no cookie."""
+    idp.down = True
+    await browser.get("/auth/login")
+    assert "fastgate_session" not in browser.cookies
+
+
 async def test_callback_saves_the_user_in_the_session(
     browser: httpx2.AsyncClient, sign_in: SignIn, read_session: ReadSession
 ) -> None:
@@ -326,6 +388,48 @@ async def test_callback_when_the_provider_is_down_is_a_bad_gateway(
     response = await browser.get(url)
     assert response.status_code == 502
     assert error_of(response) == "provider_unavailable"
+
+
+async def test_callback_with_a_token_answer_that_is_not_json_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A token answer that fastgate cannot read is not the fault of the user."""
+    idp.responses[idp.token_url] = HTML_PAGE
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        HTML_PAGE,
+        httpx2.Response(200, json=["key-1"]),
+        httpx2.Response(200, json={"message": "No keys here"}),
+        httpx2.Response(200, json={"keys": None}),
+        httpx2.Response(200, json={"keys": []}),
+        httpx2.Response(200, json={"keys": ["key-1"]}),
+    ],
+    ids=["not JSON", "not an object", "no keys field", "null keys", "no keys", "key not an object"],
+)
+async def test_callback_with_keys_that_cannot_be_read_is_a_bad_gateway(
+    answer: httpx2.Response, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A keys answer that fastgate cannot read is not the fault of the user."""
+    idp.responses[idp.jwks_url] = answer
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+
+
+async def test_callback_with_metadata_without_a_jwks_uri_is_a_bad_gateway(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Without the keys URL, fastgate cannot check the ID token."""
+    del idp.metadata["jwks_uri"]
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
 
 
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:

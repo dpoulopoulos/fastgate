@@ -18,7 +18,36 @@ _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 
 
 class _OIDCApp(StarletteOAuth2App):
-    """An Authlib client that refuses a `jwks_uri` less secure than the issuer."""
+    """An Authlib client with more checks on the answers of the provider.
+
+    It refuses a `jwks_uri` less secure than the issuer. It also refuses a
+    discovery document or a JWK set of the wrong shape, before Authlib reads it.
+    """
+
+    def _update_server_metadata(self, metadata: object) -> None:
+        """Check that the discovery document is a JSON object, then keep it.
+
+        Raises:
+            ValueError: If the document is not a JSON object.
+        """
+        if not isinstance(metadata, dict):
+            raise ValueError("The discovery document of the provider is not a JSON object.")
+        super()._update_server_metadata(metadata)
+
+    async def fetch_jwk_set(self, force: bool = False) -> Any:
+        """Fetch the signing keys, then check their shape.
+
+        Raises:
+            ValueError: If the answer is not a JSON object with a `keys` list
+                of one or more JSON objects.
+        """
+        jwk_set: object = await super().fetch_jwk_set(force)
+        keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, dict) for k in keys):
+            # Authlib put the answer in its cache. Remove it, so the next call fetches again.
+            self.server_metadata.pop("jwks", None)
+            raise ValueError("The JWK set of the provider has no usable keys.")
+        return jwk_set
 
     async def load_server_metadata(self) -> dict[str, Any]:
         """Load the metadata, then check the scheme of its `jwks_uri`.
@@ -95,6 +124,7 @@ class Provider:
                 the document is not the configured issuer, or the issuer uses
                 HTTPS and its `jwks_uri` does not.
             httpx2.HTTPError: If the discovery request fails.
+            ValueError: If the discovery document is not a JSON object.
         """
         metadata = await self.client.load_server_metadata()
         return {
@@ -111,5 +141,6 @@ class Provider:
             authlib.integrations.starlette_client.OAuthError: If the metadata
                 is not valid. See `metadata`.
             httpx2.HTTPError: If a request to the provider fails.
+            ValueError: If the discovery document or the JWK set has the wrong shape.
         """
         return copy.deepcopy(dict(await self.client.fetch_jwk_set()))

@@ -57,6 +57,8 @@ class FakeIdP:
             value `None` removes a field.
         token_requests: The form fields of each token request, in order.
         down: If true, the fake answers each request with the status 503.
+        unreachable: If true, the connection to the fake fails.
+        responses: A fixed answer for a URL, in place of the normal answer.
         deny: If true, the user cancels the sign-in at the authorization endpoint.
     """
 
@@ -81,6 +83,8 @@ class FakeIdP:
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
         self.down = False
+        self.unreachable = False
+        self.responses: dict[str, httpx2.Response] = {}
         self.deny = False
         self._codes: dict[str, dict[str, str]] = {}
 
@@ -104,8 +108,12 @@ class FakeIdP:
         """Answer the discovery, the JWKS, the authorization, and the token requests."""
         url = str(request.url)
         self.calls.append(url)
+        if self.unreachable:
+            raise httpx2.ConnectError("The connection failed.", request=request)
         if self.down:
             return httpx2.Response(503)
+        if url in self.responses:
+            return self.responses[url]
         if url.split("?")[0] == self.authorize_url:
             return self._authorize(request)
         if url == self.discovery_url:

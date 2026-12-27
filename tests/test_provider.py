@@ -116,13 +116,13 @@ async def test_http_issuer_can_use_an_http_jwks_uri(
             "issuer": issuer,
             "jwks_uri": f"{issuer}/jwks",
         },
-        f"{issuer}/jwks": {"keys": []},
+        f"{issuer}/jwks": FakeIdP.jwks,
     }
     transport = httpx2.MockTransport(
         lambda request: httpx2.Response(200, json=documents[str(request.url)])
     )
     provider = Provider(make_config(issuer=issuer), transport=transport)
-    assert await provider.signing_keys() == {"keys": []}
+    assert await provider.signing_keys() == FakeIdP.jwks
 
 
 async def test_cleartext_jwks_uri_check_ignores_the_case_of_the_scheme(
@@ -156,3 +156,14 @@ async def test_jwks_uri_with_an_uppercase_https_scheme_is_accepted(
 def test_sign_in_state_lives_for_ten_minutes(provider: Provider) -> None:
     """The `state`, `nonce`, and PKCE verifier expire soon after the redirect."""
     assert provider.client.framework.expires_in == 600
+
+
+async def test_signing_keys_of_the_wrong_shape_are_not_cached(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """After an answer with no keys, the next call fetches the keys again."""
+    idp.responses[idp.jwks_url] = httpx2.Response(200, json={"keys": []})
+    with pytest.raises(ValueError, match="no usable keys"):
+        await provider.signing_keys()
+    del idp.responses[idp.jwks_url]
+    assert await provider.signing_keys() == idp.jwks

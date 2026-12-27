@@ -9,6 +9,11 @@ from fastgate._session import clear_user, save_user
 from fastgate.provider import Provider
 from fastgate.user import User
 
+# What a call to the provider can raise. The last three come from an answer
+# that fastgate cannot use, for example a page that is not JSON. They are
+# general, so catch them only around a call to the provider.
+_PROVIDER_ERRORS = (AuthlibBaseError, httpx2.HTTPError, ValueError, KeyError, RuntimeError)
+
 
 def create_router(
     provider: Provider, *, after_login: str = "/", after_logout: str = "/"
@@ -31,8 +36,17 @@ def create_router(
 
     @router.get("/login")
     async def login(request: Request) -> RedirectResponse:
-        """Send the user to the provider to sign in."""
-        return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
+        """Send the user to the provider to sign in.
+
+        Raises:
+            HTTPException: With the status 502 if fastgate cannot get valid
+                metadata from the provider.
+        """
+        try:
+            return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
+        except _PROVIDER_ERRORS as error:
+            # Wrong metadata is not the fault of the user, so the status is not 400.
+            raise _provider_failure(error, authlib_status=502) from error
 
     @router.get("/callback")
     async def callback(request: Request) -> RedirectResponse:
@@ -44,18 +58,12 @@ def create_router(
 
         Raises:
             HTTPException: With the status 400 if a check fails, or 502 if a
-                request to the provider fails.
+                request to the provider fails or its answer is not usable.
         """
         try:
             token = await provider.client.authorize_access_token(request)
-        except AuthlibBaseError as error:
-            raise _rejected(
-                400, error.error or "invalid_request", error.description or ""
-            ) from error
-        except httpx2.HTTPError as error:
-            raise _rejected(
-                502, "provider_unavailable", "A request to the provider failed."
-            ) from error
+        except _PROVIDER_ERRORS as error:
+            raise _provider_failure(error, authlib_status=400) from error
         claims = token.get("userinfo")
         if claims is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
@@ -75,7 +83,23 @@ def create_router(
     return router
 
 
+def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException:
+    """Return the HTTP error for a failed call to the provider.
+
+    Args:
+        error: One of `_PROVIDER_ERRORS`.
+        authlib_status: The status for an error that Authlib reports.
+    """
+    if isinstance(error, AuthlibBaseError):
+        return _rejected(authlib_status, error.error or "invalid_request", error.description or "")
+    if isinstance(error, httpx2.HTTPError):
+        return _rejected(502, "provider_unavailable", "A request to the provider failed.")
+    return _rejected(
+        502, "invalid_provider_response", "The provider sent an answer that is not usable."
+    )
+
+
 def _rejected(status_code: int, error: str, description: str) -> HTTPException:
-    """Return the HTTP error for a callback that fastgate does not accept."""
+    """Return the HTTP error for a sign-in that fastgate does not accept."""
     detail = {"error": error, "error_description": description}
     return HTTPException(status_code=status_code, detail=detail)
