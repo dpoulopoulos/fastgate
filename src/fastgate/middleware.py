@@ -100,11 +100,11 @@ def add_session_middleware(
         app: The application.
         secret_key: The key that signs the cookie, with 32 or more characters.
             Keep it secret. A new key signs out all the users.
-        max_age: The lifetime of the session, in seconds, from the sign-in.
-            No later request makes it longer. The session ends at most
+        max_age: The lifetime of the session, in whole seconds, from the
+            sign-in. No later request makes it longer. The session ends at most
             8 hours after sign-in, also when `max_age` is longer.
         idle_timeout: The longest time between two requests of a signed-in
-            user, in seconds. After that time with no request, the user is
+            user, in whole seconds. After that time with no request, the user is
             signed out. Each request of a signed-in user then gets a new
             cookie. The default is no idle timeout.
         https_only: Set the `Secure` flag. Turn this off only for local
@@ -112,7 +112,8 @@ def add_session_middleware(
 
     Raises:
         ValueError: If `secret_key` has fewer than 32 characters, or
-            `idle_timeout` is not a positive number.
+            `max_age` or `idle_timeout` is zero or less.
+        TypeError: If `max_age` or `idle_timeout` is not an `int`.
         RuntimeError: If the application already has a `SessionMiddleware`.
     """
     if len(secret_key) < _MIN_SECRET_KEY_LENGTH:
@@ -120,8 +121,9 @@ def add_session_middleware(
             f"secret_key must have {_MIN_SECRET_KEY_LENGTH} or more characters. Make one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
-    if idle_timeout is not None and idle_timeout <= 0:
-        raise ValueError("idle_timeout must be a positive number of seconds, or None.")
+    _check_seconds("max_age", max_age)
+    if idle_timeout is not None:
+        _check_seconds("idle_timeout", idle_timeout)
     if any(_is_session_middleware(middleware.cls) for middleware in app.user_middleware):
         raise RuntimeError(
             "The application already has a SessionMiddleware. Starlette has only one session "
@@ -137,6 +139,26 @@ def add_session_middleware(
         same_site="lax",
         https_only=https_only,
     )
+
+
+def _check_seconds(name: str, value: object) -> None:
+    """Check that a time limit is a positive whole number of seconds.
+
+    The code that reads the limits uses only an `int`. Another type, for
+    example the `float` of `timedelta.total_seconds()`, would turn the limit
+    off with no error. `True` is an `int` for Python, but it is not a time.
+
+    Raises:
+        TypeError: If the value is not an `int`.
+        ValueError: If the value is zero or less.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(
+            f"{name} must be a whole number of seconds (an int), not {type(value).__name__}. "
+            f"For example: {name}=int(timedelta(minutes=15).total_seconds())"
+        )
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive number of seconds.")
 
 
 def _is_session_middleware(middleware: object) -> bool:
