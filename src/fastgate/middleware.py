@@ -24,9 +24,9 @@ def add_session_middleware(
         app: The application.
         secret_key: The key that signs the cookie. Keep it secret. A new key
             signs out all the users.
-        max_age: The idle timeout, in seconds. A user who makes no request for
-            this time is signed out. The session always ends 8 hours after
-            sign-in, also for an active user.
+        max_age: The lifetime of the cookie, in seconds, from the sign-in.
+            Later requests do not make it longer. The session ends at most
+            8 hours after sign-in, also when `max_age` is longer.
         https_only: Set the `Secure` flag. Turn this off only for local
             development on plain HTTP.
 

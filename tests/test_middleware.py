@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 
@@ -10,6 +11,7 @@ from fastgate import add_session_middleware
 pytestmark = pytest.mark.anyio
 
 SetCookieOf = Callable[[FastAPI], Awaitable[str]]
+SignIn = Callable[[], Awaitable[str]]
 
 
 async def test_session_cookie_has_safe_defaults(set_cookie_of: SetCookieOf) -> None:
@@ -43,11 +45,21 @@ async def test_secure_flag_can_be_off_for_local_development(set_cookie_of: SetCo
     assert "secure" not in await set_cookie_of(app)
 
 
-async def test_idle_timeout_can_be_shorter(set_cookie_of: SetCookieOf) -> None:
-    """The application can sign out a user who is not active."""
+async def test_cookie_lifetime_can_be_shorter(set_cookie_of: SetCookieOf) -> None:
+    """The application can make the cookie live for a shorter time."""
     app = FastAPI()
     add_session_middleware(app, secret_key="test-secret", max_age=900)
     assert "max-age=900" in await set_cookie_of(app)
+
+
+async def test_request_after_sign_in_does_not_renew_the_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The cookie lifetime starts at sign-in, and a later request does not make it longer."""
+    assert "set-cookie" in (await browser.get(await sign_in())).headers
+    response = await browser.get("/me")
+    assert response.status_code == 200
+    assert "set-cookie" not in response.headers
 
 
 def test_empty_secret_key_is_rejected() -> None:
