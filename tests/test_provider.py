@@ -6,8 +6,9 @@ import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
 from conftest import FakeIdP
+from fastapi import FastAPI
 
-from fastgate import Provider, ProviderConfig
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
 pytestmark = pytest.mark.anyio
 
@@ -167,3 +168,61 @@ async def test_signing_keys_of_the_wrong_shape_are_not_cached(
         await provider.signing_keys()
     del idp.responses[idp.jwks_url]
     assert await provider.signing_keys() == idp.jwks
+
+
+class ClosableTransport(httpx2.AsyncBaseTransport):
+    """A transport that refuses requests after it is closed, as a real transport does.
+
+    Attributes:
+        closed: True after a call to `aclose`.
+    """
+
+    def __init__(self, idp: FakeIdP) -> None:
+        """Create an open transport to the fake provider."""
+        self._inner = httpx2.MockTransport(idp.handle)
+        self.closed = False
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        """Answer the request, or fail if the transport is closed."""
+        if self.closed:
+            raise httpx2.ReadError("The transport is closed.", request=request)
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        """Close the transport."""
+        self.closed = True
+
+
+async def test_provider_does_not_close_the_transport_of_the_caller(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """Authlib closes its HTTP client after each operation, but the transport stays open.
+
+    One transport serves all the sign-ins. If one operation closed it, it
+    would break the requests of the other users.
+    """
+    transport = ClosableTransport(idp)
+    provider = Provider(make_config(), transport=transport)
+    await provider.metadata()
+    assert not transport.closed
+    assert await provider.signing_keys() == idp.jwks
+
+
+async def test_two_sign_ins_can_share_one_transport(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """A second user who opens the sign-in route does not break the sign-in of the first."""
+    provider = Provider(make_config(), transport=ClosableTransport(idp))
+    app = FastAPI()
+    add_session_middleware(app, secret_key="test-secret")
+    app.include_router(create_router(provider), prefix="/auth")
+
+    def browser() -> httpx2.AsyncClient:
+        transport = httpx2.ASGITransport(app=app)
+        return httpx2.AsyncClient(transport=transport, base_url="https://app.example.com")
+
+    async with browser() as first, browser() as second:
+        first_url = idp.authorize((await first.get("/auth/login")).headers["location"])
+        second_url = idp.authorize((await second.get("/auth/login")).headers["location"])
+        assert (await first.get(first_url)).status_code == 303
+        assert (await second.get(second_url)).status_code == 303

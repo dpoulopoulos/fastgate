@@ -96,6 +96,27 @@ def _token_auth_method(metadata: dict[str, Any]) -> str:
     )
 
 
+class _SharedTransport(httpx2.AsyncBaseTransport):
+    """A transport that stays open when an HTTP client closes.
+
+    Authlib makes a new HTTP client for each operation, and closes it after
+    that. A closed client also closes its transport. All the operations share
+    the transport of the caller, so one of them must not close it for the
+    others.
+    """
+
+    def __init__(self, transport: httpx2.AsyncBaseTransport) -> None:
+        """Wrap the transport of the caller."""
+        self._transport = transport
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        """Send the request with the transport of the caller."""
+        return await self._transport.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        """Do nothing. The caller owns the transport and closes it."""
+
+
 class Provider:
     """One OIDC provider: its metadata, its signing keys, and its Authlib client.
 
@@ -117,8 +138,10 @@ class Provider:
 
         Args:
             config: The configuration of the provider.
-            transport: An HTTP transport to use for all requests. Tests use it
-                to mock the provider.
+            transport: An HTTP transport to use for all requests, for example
+                for a private CA, a proxy, or retries. Tests use it to mock the
+                provider. fastgate does not close it. You own the transport,
+                so close it when the application stops.
         """
         self.config = config
         client_kwargs: dict[str, Any] = {
@@ -127,7 +150,7 @@ class Provider:
             "code_challenge_method": "S256",
         }
         if transport is not None:
-            client_kwargs["transport"] = transport
+            client_kwargs["transport"] = _SharedTransport(transport)
         self.client: StarletteOAuth2App = OAuth().register(
             _CLIENT_NAME,
             client_cls=_OIDCApp,
