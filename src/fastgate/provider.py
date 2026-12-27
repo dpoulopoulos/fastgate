@@ -15,13 +15,17 @@ _CLIENT_NAME = "oidc"
 _SIGN_IN_STATE_LIFETIME = 600
 # Keys that Authlib adds to its metadata cache. They are not provider metadata.
 _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
+# The ways that fastgate can send the client secret to the token endpoint, in
+# order of preference. The first one is the default of the specification.
+_TOKEN_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 
 
 class _OIDCApp(StarletteOAuth2App):
-    """An Authlib client with more checks on the answers of the provider.
+    """An Authlib client that checks the answers of the provider and adapts to them.
 
     It refuses a `jwks_uri` less secure than the issuer. It also refuses a
     discovery document or a JWK set of the wrong shape, before Authlib reads it.
+    It sends the client secret in a way that the provider accepts.
     """
 
     def _update_server_metadata(self, metadata: object) -> None:
@@ -50,13 +54,14 @@ class _OIDCApp(StarletteOAuth2App):
         return jwk_set
 
     async def load_server_metadata(self) -> dict[str, Any]:
-        """Load the metadata, then check the scheme of its `jwks_uri`.
+        """Load the metadata, check its `jwks_uri`, and select the auth method.
 
-        Authlib calls this method before each fetch of the signing keys, so the
+        Authlib calls this method before each request to the provider, so the
         check also protects the calls that Authlib makes itself.
 
         Raises:
-            OAuthError: If the issuer uses HTTPS and the `jwks_uri` does not.
+            OAuthError: If the issuer uses HTTPS and the `jwks_uri` does not,
+                or the provider accepts no auth method that fastgate supports.
         """
         metadata = await super().load_server_metadata()
         issuer = str(metadata.get("issuer", ""))
@@ -67,7 +72,28 @@ class _OIDCApp(StarletteOAuth2App):
                 error="insecure_jwks_uri",
                 description=f"The jwks_uri {jwks_uri!r} of issuer {issuer!r} must use HTTPS.",
             )
+        self.client_kwargs["token_endpoint_auth_method"] = _token_auth_method(metadata)
         return metadata
+
+
+def _token_auth_method(metadata: dict[str, Any]) -> str:
+    """Return the way to send the client secret to the token endpoint.
+
+    Raises:
+        OAuthError: If the provider lists its methods, and none is supported.
+    """
+    # A provider without the field accepts `client_secret_basic`.
+    supported = metadata.get("token_endpoint_auth_methods_supported") or _TOKEN_AUTH_METHODS
+    for method in _TOKEN_AUTH_METHODS:
+        if method in supported:
+            return method
+    raise OAuthError(
+        error="unsupported_token_auth_method",
+        description=(
+            f"The provider accepts only the token endpoint auth methods {supported!r}. "
+            f"fastgate supports {' and '.join(_TOKEN_AUTH_METHODS)}."
+        ),
+    )
 
 
 class Provider:

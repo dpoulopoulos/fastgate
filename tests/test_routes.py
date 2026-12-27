@@ -629,6 +629,48 @@ async def test_callback_does_not_save_the_access_token(
     assert "access-token-1" not in base64.b64decode(cookie).decode()
 
 
+async def test_callback_sends_the_secret_in_the_form_when_the_provider_needs_it(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A provider that lists only `client_secret_post` gets the secret in the form."""
+    idp.metadata["token_endpoint_auth_methods_supported"] = ["client_secret_post"]
+    response = await browser.get(await sign_in())
+    assert response.status_code == 303
+    (form,) = idp.token_requests
+    assert form["client_id"] == "my-client"
+    assert form["client_secret"] == "my-secret"
+    assert "authorization" not in idp.token_headers[0]
+
+
+@pytest.mark.parametrize(
+    "methods",
+    [None, ["client_secret_post", "client_secret_basic"], []],
+    ids=["no field", "the two methods", "empty list"],
+)
+async def test_callback_sends_the_secret_in_the_header_by_default(
+    methods: list[str] | None, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """`client_secret_basic` is the default of the specification, so fastgate prefers it."""
+    if methods is not None:
+        idp.metadata["token_endpoint_auth_methods_supported"] = methods
+    response = await browser.get(await sign_in())
+    assert response.status_code == 303
+    (form,) = idp.token_requests
+    assert "client_secret" not in form
+    credentials = base64.b64encode(b"my-client:my-secret").decode()
+    assert idp.token_headers[0]["authorization"] == f"Basic {credentials}"
+
+
+async def test_login_with_a_provider_that_needs_another_auth_method_fails_clearly(
+    idp: FakeIdP, browser: httpx2.AsyncClient
+) -> None:
+    """A provider that accepts no method of fastgate gives a clear error before the sign-in."""
+    idp.metadata["token_endpoint_auth_methods_supported"] = ["private_key_jwt"]
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "unsupported_token_auth_method"
+
+
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
     """A protected route returns the user after sign-in, and 401 after sign-out."""
     await browser.get(await sign_in())
