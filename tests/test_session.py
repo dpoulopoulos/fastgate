@@ -121,6 +121,41 @@ async def test_user_expires_after_the_session_lifetime(
     assert await load_user(request_with_session) is None
 
 
+async def test_session_has_no_time_of_the_last_request_without_an_idle_timeout(
+    request_with_session: Any,
+) -> None:
+    """Without an idle timeout, the cookie holds only the user and the end of the session."""
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    assert "seen" not in request_with_session.session["_fastgate_user"]
+
+
+async def test_user_is_loaded_before_the_idle_timeout(request_with_session: Any) -> None:
+    """With an idle timeout, the sign-in is the first activity."""
+    request_with_session.scope["fastgate.idle_timeout"] = 900
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    assert await load_user(request_with_session) == User.from_claims(CLAIMS)
+
+
+async def test_user_expires_after_the_idle_timeout(
+    request_with_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session ends when the last request is older than the idle timeout."""
+    request_with_session.scope["fastgate.idle_timeout"] = 900
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    seen = request_with_session.session["_fastgate_user"]["seen"]
+    monkeypatch.setattr("time.time", lambda: seen + 901)
+    assert await load_user(request_with_session) is None
+
+
+async def test_session_from_before_the_idle_timeout_was_set_is_rejected(
+    request_with_session: Any,
+) -> None:
+    """A session without the time of the last request cannot prove that the user is active."""
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    request_with_session.scope["fastgate.idle_timeout"] = 900
+    assert await load_user(request_with_session) is None
+
+
 async def test_user_expires_after_a_shorter_max_age(request_with_session: Any) -> None:
     """The session ends at the `max_age` of the cookie, if that comes first."""
     request_with_session.scope["fastgate.max_age"] = 900

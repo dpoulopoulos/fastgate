@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator
 
 from pydantic import ValidationError
 from starlette.requests import Request
+from starlette.types import Scope
 
 from fastgate.user import User
 
@@ -20,6 +21,9 @@ SESSION_LIFETIME = 8 * 60 * 60
 # Where the session middleware of fastgate puts the `max_age` of its cookie,
 # in the ASGI scope of each request.
 MAX_AGE_SCOPE_KEY = "fastgate.max_age"
+# Where the session middleware of fastgate puts its idle timeout, in the ASGI
+# scope of each request. Without an idle timeout, the key is not there.
+IDLE_TIMEOUT_SCOPE_KEY = "fastgate.idle_timeout"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
@@ -30,6 +34,10 @@ ISSUER_ATTRIBUTE = "_fastgate_issuer"
 # The application shares the session with fastgate. The key has a prefix, so
 # that a value of the application, for example `user`, does not collide.
 _KEY = "_fastgate_user"
+# The values that fastgate saves with the user: the end of the session, and
+# the time of the last request. They are not fields of `User`.
+_EXPIRES_AT = "exp"
+_LAST_SEEN = "seen"
 # The start of the keys where Authlib keeps the values of a sign-in in
 # progress, for a client with a name that starts with `oidc_`. See
 # `fastgate.provider`.
@@ -44,17 +52,23 @@ async def save_user(request: Request, user: User) -> None:
     that is too old.
 
     The cookie is signed but not encrypted. Thus it holds only the fields of
-    `User` and the expiry time, and no tokens.
+    `User`, the expiry time, and the time of the last request, and no tokens.
 
     The expiry time is fixed here, at sign-in. Starlette counts the `max_age`
     of the cookie from the last time that it sent the cookie, and it sends
     the cookie again after each change to the session. Thus `max_age` alone
     does not end the session on time.
+
+    With an idle timeout, the sign-in is the first activity of the user.
     """
     for key in list(request.session):
         if not key.startswith(_SIGN_IN_PREFIX):
             del request.session[key]
-    request.session[_KEY] = {**user.model_dump(), "exp": int(time.time()) + _lifetime(request)}
+    now = int(time.time())
+    saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
+    if _idle_timeout(request.scope) is not None:
+        saved[_LAST_SEEN] = now
+    request.session[_KEY] = saved
 
 
 def _lifetime(request: Request) -> int:
@@ -65,6 +79,47 @@ def _lifetime(request: Request) -> int:
     return SESSION_LIFETIME
 
 
+def _idle_timeout(scope: Scope) -> int | None:
+    """Return the idle timeout of the application in seconds, or `None` if it has none."""
+    idle_timeout = scope.get(IDLE_TIMEOUT_SCOPE_KEY)
+    return idle_timeout if isinstance(idle_timeout, int) else None
+
+
+def _is_live(saved: dict[str, object], scope: Scope) -> bool:
+    """Tell if a saved session is before its fixed end, and inside the idle timeout.
+
+    With an idle timeout, a session without the time of the last request is
+    not live. It comes from a sign-in before the idle timeout was set, so it
+    cannot show that the user is active.
+    """
+    now = time.time()
+    expires_at = saved.get(_EXPIRES_AT)
+    if not isinstance(expires_at, int) or expires_at < now:
+        return False
+    idle_timeout = _idle_timeout(scope)
+    if idle_timeout is None:
+        return True
+    last_seen = saved.get(_LAST_SEEN)
+    return isinstance(last_seen, int) and last_seen + idle_timeout >= now
+
+
+def record_activity(scope: Scope) -> None:
+    """Save the time of this request in the session of a signed-in user.
+
+    The session middleware calls this for each request, if the application
+    has an idle timeout. A session that ended does not start again. The
+    fixed end of the session does not move.
+    """
+    session = scope.get("session")
+    if _idle_timeout(scope) is None or not isinstance(session, dict):
+        return
+    saved = session.get(_KEY)
+    if isinstance(saved, dict) and _is_live(saved, scope):
+        # A new value, and not a change in place, so that Starlette sees the
+        # change and sends the cookie again.
+        session[_KEY] = {**saved, _LAST_SEEN: int(time.time())}
+
+
 async def load_user(request: Request) -> User | None:
     """Return the signed-in user, or `None` if there is no valid session.
 
@@ -72,15 +127,16 @@ async def load_user(request: Request) -> User | None:
     change of the provider, a user of the old provider is thus signed out. The
     subject of that user can be the subject of a different person at the new
     provider.
+
+    With an idle timeout, a session is also not valid if the last request of
+    the user is older than the idle timeout.
     """
     saved = request.session.get(_KEY)
-    if not isinstance(saved, dict):
+    if not isinstance(saved, dict) or not _is_live(saved, request.scope):
         return None
-    expires_at = saved.get("exp")
-    if not isinstance(expires_at, int) or expires_at < time.time():
-        return None
+    fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _LAST_SEEN)}
     try:
-        user = User.model_validate({key: value for key, value in saved.items() if key != "exp"})
+        user = User.model_validate(fields)
     except ValidationError:
         return None
     issuers = configured_issuers(request)
