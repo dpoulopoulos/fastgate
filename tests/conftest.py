@@ -58,6 +58,7 @@ class FakeIdP:
             value `None` removes a field.
         token_requests: The form fields of each token request, in order.
         token_headers: The headers of each token request, in order.
+        client_secret: The secret that each client must send to the token endpoint.
         userinfo: Claims to add to the UserInfo response, or to replace. The
             value `None` removes a claim.
         down: If true, the fake answers each request with the status 503.
@@ -89,6 +90,7 @@ class FakeIdP:
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
         self.token_headers: list[httpx2.Headers] = []
+        self.client_secret = "my-secret"
         self.userinfo: dict[str, Any] = {}
         self.down = False
         self.unreachable = False
@@ -149,8 +151,16 @@ class FakeIdP:
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         self.token_requests.append(form)
         self.token_headers.append(request.headers)
+        client_id = self._authenticated_client(request, form)
+        if client_id is None:
+            return httpx2.Response(401, json={"error": "invalid_client"})
         sign_in = self._codes.pop(form.get("code", ""), None)
-        if sign_in is None or not self._pkce_matches(sign_in, form):
+        if (
+            sign_in is None
+            or sign_in["client_id"] != client_id
+            or sign_in["redirect_uri"] != form.get("redirect_uri")
+            or not self._pkce_matches(sign_in, form)
+        ):
             return httpx2.Response(400, json={"error": "invalid_grant"})
         now = int(time.time())
         claims = {
@@ -178,6 +188,24 @@ class FakeIdP:
             return httpx2.Response(401, json={"error": "invalid_token"})
         claims = {"sub": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
         return httpx2.Response(200, json=_merge(claims, self.userinfo))
+
+    def _authenticated_client(self, request: httpx2.Request, form: dict[str, str]) -> str | None:
+        """Return the ID of the client that sent the correct secret, or `None`.
+
+        The fake accepts only the methods that its metadata lists. Without the
+        list, it accepts only `client_secret_basic`, as the specification says.
+        """
+        methods = self.metadata.get("token_endpoint_auth_methods_supported") or [
+            "client_secret_basic"
+        ]
+        scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+        if "client_secret_basic" in methods and scheme == "Basic":
+            client_id, _, secret = base64.b64decode(credentials).decode().partition(":")
+        elif "client_secret_post" in methods:
+            client_id, secret = form.get("client_id", ""), form.get("client_secret", "")
+        else:
+            return None
+        return client_id if client_id and secret == self.client_secret else None
 
     @staticmethod
     def _pkce_matches(sign_in: dict[str, str], form: dict[str, str]) -> bool:
