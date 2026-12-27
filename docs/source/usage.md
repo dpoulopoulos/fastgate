@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-book-open"></i> Usage
+# <span class="fa fa-book"></span> Usage
 
 This page shows you how to use fastgate after the [Quick Start](quickstart.md).
 

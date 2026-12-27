@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-rocket"></i> Quick Start
+# <span class="fa fa-rocket"></span> Quick Start
 
 This page shows you how to add sign-in to a FastAPI application. At the end, a user can sign in
 with a real provider, see a protected page, and sign out.

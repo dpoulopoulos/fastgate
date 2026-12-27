@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-sliders"></i> Configuration
+# <span class="fa fa-sliders"></span> Configuration
 
 fastgate has two groups of settings: the provider settings and the session settings.
 

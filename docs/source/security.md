@@ -1,4 +1,4 @@
-# <i class="fa-solid fa-shield-halved"></i> Security
+# <span class="fa fa-shield"></span> Security
 
 This page tells you what fastgate does to keep the sign-in safe, and what it does not do.
 
