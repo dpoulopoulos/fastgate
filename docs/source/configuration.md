@@ -82,13 +82,16 @@ add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 | Argument | Default | Description |
 | --- | --- | --- |
 | `secret_key` | (required) | The key that signs the cookie. It must have 32 or more characters. Keep it secret. |
-| `max_age` | `28800` (8 hours) | The lifetime of the cookie, in seconds, from the sign-in. Later requests do not make it longer. |
+| `max_age` | `28800` (8 hours) | The lifetime of the session, in seconds, from the sign-in. No later request makes it longer. |
 | `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. |
 
 Some things to know about the session:
 
 - The cookie has the name `fastgate_session`.
 - The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
+- A session ends `max_age` seconds after the sign-in. fastgate saves this time in the session at
+  sign-in. A request that sends the cookie again does not move it, for example a new visit to the
+  sign-in route, or a route of yours that writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
 

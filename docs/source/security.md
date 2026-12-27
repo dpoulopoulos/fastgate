@@ -36,7 +36,8 @@ For the session, fastgate:
 
 - Sets the cookie flags `HttpOnly`, `Secure`, and `SameSite=Lax`.
 - Signs the cookie, so that a user cannot change it.
-- Ends each session 8 hours after sign-in.
+- Ends each session at a fixed time after sign-in: after `max_age`, and at most after 8 hours. No
+  later request moves this time.
 - Accepts sign-out only with `POST`.
 
 ## What You Must Know
