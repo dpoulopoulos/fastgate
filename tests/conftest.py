@@ -47,6 +47,7 @@ class FakeIdP:
         discovery_url: The URL of the discovery document.
         jwks_url: The URL of the signing keys.
         token_url: The URL of the token endpoint.
+        userinfo_url: The URL of the UserInfo endpoint.
         jwks: The signing keys that the fake returns.
         metadata: The discovery document that the fake returns. A test can change it.
         calls: The URLs of the requests that the fake received, in order.
@@ -56,6 +57,8 @@ class FakeIdP:
         token_response: Fields to add to the token response, or to replace. The
             value `None` removes a field.
         token_requests: The form fields of each token request, in order.
+        userinfo: Claims to add to the UserInfo response, or to replace. The
+            value `None` removes a claim.
         down: If true, the fake answers each request with the status 503.
         unreachable: If true, the connection to the fake fails.
         responses: A fixed answer for a URL, in place of the normal answer.
@@ -66,6 +69,7 @@ class FakeIdP:
     jwks_url = f"{ISSUER}/jwks"
     authorize_url = f"{ISSUER}/authorize"
     token_url = f"{ISSUER}/token"
+    userinfo_url = f"{ISSUER}/userinfo"
     jwks: dict[str, Any] = {"keys": [SIGNING_KEY.as_dict(private=False)]}
 
     def __init__(self) -> None:
@@ -74,6 +78,7 @@ class FakeIdP:
             "issuer": ISSUER,
             "authorization_endpoint": self.authorize_url,
             "token_endpoint": self.token_url,
+            "userinfo_endpoint": self.userinfo_url,
             "jwks_uri": self.jwks_url,
             "id_token_signing_alg_values_supported": ["RS256"],
         }
@@ -82,6 +87,7 @@ class FakeIdP:
         self.claims: dict[str, Any] = {}
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
+        self.userinfo: dict[str, Any] = {}
         self.down = False
         self.unreachable = False
         self.responses: dict[str, httpx2.Response] = {}
@@ -105,7 +111,7 @@ class FakeIdP:
         return f"{params['redirect_uri']}?{urlencode({'code': code, 'state': params['state']})}"
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
-        """Answer the discovery, the JWKS, the authorization, and the token requests."""
+        """Answer the requests to each endpoint of the provider."""
         url = str(request.url)
         self.calls.append(url)
         if self.unreachable:
@@ -122,6 +128,8 @@ class FakeIdP:
             return httpx2.Response(200, json=self.jwks)
         if url == self.token_url:
             return self._token(request)
+        if url == self.userinfo_url:
+            return self._userinfo(request)
         return httpx2.Response(404)
 
     def _authorize(self, request: httpx2.Request) -> httpx2.Response:
@@ -160,6 +168,13 @@ class FakeIdP:
             "id_token": jwt.encode(header, _merge(claims, self.claims), self.signing_key),
         }
         return httpx2.Response(200, json=_merge(response, self.token_response))
+
+    def _userinfo(self, request: httpx2.Request) -> httpx2.Response:
+        """Return the claims of the user, as the UserInfo endpoint does."""
+        if request.headers.get("authorization") != "Bearer access-token-1":
+            return httpx2.Response(401, json={"error": "invalid_token"})
+        claims = {"sub": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+        return httpx2.Response(200, json=_merge(claims, self.userinfo))
 
     @staticmethod
     def _pkce_matches(sign_in: dict[str, str], form: dict[str, str]) -> bool:
