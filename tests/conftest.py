@@ -319,7 +319,7 @@ def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> Callable[[], Awaitable
 @pytest.fixture
 def request_with_session() -> SimpleNamespace:
     """Return a stand-in for a request that has only an empty session."""
-    return SimpleNamespace(session={})
+    return SimpleNamespace(session={}, scope={})
 
 
 @pytest.fixture

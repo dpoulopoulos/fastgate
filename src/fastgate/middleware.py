@@ -2,14 +2,28 @@
 
 from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import Receive, Scope, Send
 
-from fastgate._session import SESSION_LIFETIME
+from fastgate._session import MAX_AGE_SCOPE_KEY, SESSION_LIFETIME
 
 SESSION_COOKIE = "fastgate_session"
 # The shortest secret key that fastgate accepts, in characters. A visitor
 # gets a signed cookie from the sign-in route, and can test guesses of a
 # short key against it offline.
 _MIN_SECRET_KEY_LENGTH = 32
+
+
+class _SessionMiddleware(SessionMiddleware):
+    """Starlette's `SessionMiddleware`, which also tells each request its `max_age`.
+
+    The sign-in needs `max_age` to fix the end of the session. The value is
+    in the ASGI scope, so a mounted sub-application gets it too.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Put `max_age` in the scope, then handle the session."""
+        scope[MAX_AGE_SCOPE_KEY] = self.max_age
+        await super().__call__(scope, receive, send)
 
 
 def add_session_middleware(
@@ -31,8 +45,8 @@ def add_session_middleware(
         app: The application.
         secret_key: The key that signs the cookie, with 32 or more characters.
             Keep it secret. A new key signs out all the users.
-        max_age: The lifetime of the cookie, in seconds, from the sign-in.
-            Later requests do not make it longer. The session ends at most
+        max_age: The lifetime of the session, in seconds, from the sign-in.
+            No later request makes it longer. The session ends at most
             8 hours after sign-in, also when `max_age` is longer.
         https_only: Set the `Secure` flag. Turn this off only for local
             development on plain HTTP.
@@ -53,7 +67,7 @@ def add_session_middleware(
             "request.session."
         )
     app.add_middleware(
-        SessionMiddleware,
+        _SessionMiddleware,
         secret_key=secret_key,
         session_cookie=SESSION_COOKIE,
         max_age=max_age,

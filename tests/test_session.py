@@ -1,5 +1,6 @@
 """Tests for the user model and the private session seam."""
 
+import time
 from typing import Any
 
 import pytest
@@ -107,6 +108,25 @@ async def test_user_expires_after_the_session_lifetime(
     saved_at = request_with_session.session["_fastgate_user"]["exp"] - SESSION_LIFETIME
     monkeypatch.setattr("time.time", lambda: saved_at + SESSION_LIFETIME + 1)
     assert await load_user(request_with_session) is None
+
+
+async def test_user_expires_after_a_shorter_max_age(request_with_session: Any) -> None:
+    """The session ends at the `max_age` of the cookie, if that comes first."""
+    request_with_session.scope["fastgate.max_age"] = 900
+    before = int(time.time())
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    assert before + 900 <= request_with_session.session["_fastgate_user"]["exp"] <= before + 901
+
+
+async def test_user_expires_after_the_session_lifetime_with_a_longer_max_age(
+    request_with_session: Any,
+) -> None:
+    """A longer `max_age` does not move the fixed limit."""
+    request_with_session.scope["fastgate.max_age"] = SESSION_LIFETIME * 2
+    before = int(time.time())
+    await save_user(request_with_session, User.from_claims(CLAIMS))
+    expires_at = request_with_session.session["_fastgate_user"]["exp"]
+    assert before + SESSION_LIFETIME <= expires_at <= before + SESSION_LIFETIME + 1
 
 
 async def test_session_lifetime_is_eight_hours() -> None:
