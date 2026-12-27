@@ -30,9 +30,10 @@ from fastgate import (
 ISSUER = "https://idp.example.com"
 
 
-def _new_signing_key(kid: str) -> RSAKey:
-    """Return a new RSA key for ID token signatures."""
-    return RSAKey.generate_key(2048, parameters={"kid": kid, "use": "sig", "alg": "RS256"})
+def _new_signing_key(kid: str | None) -> RSAKey:
+    """Return a new RSA key for ID token signatures. Without `kid`, it has no key ID."""
+    parameters = {"use": "sig", "alg": "RS256"} | ({"kid": kid} if kid else {})
+    return RSAKey.generate_key(2048, parameters=parameters)
 
 
 # RSA keys are slow to make, so all the tests share these.
@@ -40,6 +41,9 @@ SIGNING_KEY = _new_signing_key("key-1")
 OTHER_KEY = _new_signing_key("key-1")
 # The key that the provider uses after it changes its key. It has a new key ID.
 ROTATED_KEY = _new_signing_key("key-2")
+# Two keys with no key ID. A provider with only one key does not need a key ID.
+NO_KID_KEY = _new_signing_key(None)
+OTHER_NO_KID_KEY = _new_signing_key(None)
 
 
 class FakeIdP:
@@ -100,6 +104,16 @@ class FakeIdP:
         self.responses: dict[str, httpx2.Response] = {}
         self.deny = False
         self._codes: dict[str, dict[str, str]] = {}
+
+    def use_key(self, key: RSAKey) -> None:
+        """Change the signing key, as a provider does from time to time."""
+        self.signing_key = key
+        self.jwks = {"keys": [key.as_dict(private=False)]}
+
+    def move_token_endpoint(self) -> None:
+        """Move the token endpoint to a new URL. The old URL answers 404."""
+        self.token_url = f"{ISSUER}/token-2"
+        self.metadata["token_endpoint"] = self.token_url
 
     def authorize(self, authorization_url: str) -> str:
         """Sign the user in, as the authorization endpoint does.
@@ -176,7 +190,7 @@ class FakeIdP:
             "email": "ada@example.com",
             "name": "Ada Lovelace",
         }
-        header = {"alg": "RS256", "kid": self.signing_key.kid}
+        header = _merge({"alg": "RS256"}, {"kid": self.signing_key.kid})
         response = {
             "access_token": "access-token-1",
             "token_type": "Bearer",
