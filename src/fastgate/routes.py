@@ -113,6 +113,9 @@ async def _with_userinfo_claims(provider: Provider, token: Mapping[str, Any]) ->
     endpoint. A claim of the ID token always wins, because the ID token is
     signed. Authlib checks that the two have the same `sub`.
 
+    `email_verified` describes one email address. Thus it comes from the same
+    source as the email.
+
     Args:
         provider: The OIDC provider.
         token: The token response, with the ID token claims in `userinfo`.
@@ -127,6 +130,8 @@ async def _with_userinfo_claims(provider: Provider, token: Mapping[str, Any]) ->
         return claims
     userinfo = await provider.client.userinfo(token=token)
     claims.update({claim: userinfo[claim] for claim in missing if userinfo.get(claim) is not None})
+    if "email" in missing and userinfo.get("email") is not None:
+        claims["email_verified"] = userinfo.get("email_verified")
     return claims
 
 

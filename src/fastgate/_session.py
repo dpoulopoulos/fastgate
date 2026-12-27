@@ -32,8 +32,8 @@ async def save_user(request: Request, user: User) -> None:
     another tab can still finish. Authlib checks each of them, and refuses one
     that is too old.
 
-    The cookie is signed but not encrypted. Thus it holds only the ID, the
-    email, the name, and the expiry time, and no tokens.
+    The cookie is signed but not encrypted. Thus it holds only the fields of
+    `User` and the expiry time, and no tokens.
     """
     for key in list(request.session):
         if not key.startswith(_SIGN_IN_PREFIX):

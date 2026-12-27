@@ -39,6 +39,7 @@ async def test_example_full_flow(example_browser: httpx2.AsyncClient) -> None:
         "id": "user-1",
         "email": "ada@example.com",
         "name": "Ada Lovelace",
+        "email_verified": None,
     }
 
     await example_browser.post("/auth/logout")

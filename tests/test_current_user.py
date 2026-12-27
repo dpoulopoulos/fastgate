@@ -18,7 +18,12 @@ async def test_protected_route_returns_the_user_after_sign_in(
     await browser.get(await sign_in())
     response = await browser.get("/me")
     assert response.status_code == 200
-    assert response.json() == {"id": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+    assert response.json() == {
+        "id": "user-1",
+        "email": "ada@example.com",
+        "name": "Ada Lovelace",
+        "email_verified": None,
+    }
 
 
 async def test_protected_route_responds_401_without_sign_in(browser: httpx2.AsyncClient) -> None:
