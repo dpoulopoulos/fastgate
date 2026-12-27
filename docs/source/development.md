@@ -40,6 +40,20 @@ The tests need no network and no real provider. They use a fake OIDC provider th
 process. One test file starts an HTTP server on `127.0.0.1`, to test the default HTTP client.
 ```
 
+### Test with the Newest Dependencies
+
+The CI installs the versions in `uv.lock`. An application that installs fastgate gets the newest
+versions. Thus a second workflow, "Newest dependencies", runs the tests with the newest versions
+each Monday. It does not run for a pull request.
+
+To do the same on your machine, run these commands. The first one changes `uv.lock`, so do not
+commit that change by accident:
+
+```console
+user:~$ uv sync --upgrade
+user:~$ uv run pytest
+```
+
 ## Build the Documentation
 
 To build this documentation on your machine, run:
