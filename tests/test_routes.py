@@ -784,6 +784,24 @@ async def test_callback_does_not_save_the_access_token(
     assert "access-token-1" not in base64.b64decode(cookie).decode()
 
 
+@pytest.mark.parametrize("refresh_token", [None, "refresh-token-1"])
+@pytest.mark.parametrize("expires_in", [30, 60])
+async def test_callback_uses_an_access_token_that_lives_for_a_short_time(
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    expires_in: int,
+    refresh_token: str | None,
+) -> None:
+    """An access token that lives for one minute or less still gets the claims from UserInfo."""
+    idp.claims.update(email=None, name=None)
+    idp.token_response.update(expires_in=expires_in, refresh_token=refresh_token)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 303
+    assert (await browser.get("/me")).json() == ADA
+    assert len(idp.token_requests) == 1
+
+
 async def test_callback_sends_the_secret_in_the_form_when_the_provider_needs_it(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
