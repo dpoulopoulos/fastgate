@@ -28,6 +28,9 @@ _CACHE_LIFETIME = 24 * 60 * 60
 # How long fastgate waits after a refresh that failed, in seconds. A provider
 # that is down then does not get a request for each visitor.
 _REFRESH_RETRY_INTERVAL = 60
+# The shortest time between two requests for the signing keys that a wrong
+# signature causes, in seconds. Authlib has the same limit for an unknown key ID.
+_KEYS_RETRY_INTERVAL = 60
 # Keys that Authlib adds to its metadata cache. They are not provider metadata.
 _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 # The ways that fastgate can send the client secret to the token endpoint, in
@@ -69,6 +72,8 @@ class _OIDCApp(StarletteOAuth2App):
 
     # The earliest time of the next refresh, after one that failed.
     _next_refresh = 0.0
+    # The time of the last request for the signing keys.
+    _keys_requested_at = 0.0
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -80,6 +85,26 @@ class _OIDCApp(StarletteOAuth2App):
         token = await super().fetch_access_token(*args, **kwargs)
         token.pop("userinfo", None)
         return token
+
+    async def parse_id_token(self, *args: Any, **kwargs: Any) -> Any:
+        """Validate the ID token. After a wrong signature, try one time with new keys.
+
+        A provider can change its signing key and keep the key ID, or use no
+        key ID. Then only the wrong signature shows that the keys are old.
+        The new keys come from the provider, so a token that another person
+        signed stays wrong.
+
+        Raises:
+            OAuthError: If the ID token is not valid, also with the new keys.
+        """
+        try:
+            return await super().parse_id_token(*args, **kwargs)
+        except OAuthError as error:
+            too_soon = time.time() - self._keys_requested_at < _KEYS_RETRY_INTERVAL
+            if error.error != "bad_signature" or too_soon:
+                raise
+        await self.fetch_jwk_set(force=True)
+        return await super().parse_id_token(*args, **kwargs)
 
     def _update_server_metadata(self, metadata: object) -> None:
         """Check the discovery document, keep it, and select the auth method.
@@ -165,6 +190,8 @@ class _OIDCApp(StarletteOAuth2App):
                 of one or more JSON objects.
         """
         previous = self.server_metadata.get("jwks")
+        if force or not previous:
+            self._keys_requested_at = time.time()
         jwk_set: object = await super().fetch_jwk_set(force)
         keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None
         if not isinstance(keys, list) or not keys or not all(isinstance(k, dict) for k in keys):
