@@ -213,6 +213,48 @@ async def test_login_with_a_cleartext_token_endpoint_sends_no_secret(
     assert idp.token_requests == []
 
 
+@pytest.mark.parametrize(
+    ("field", "wrong_value", "error"),
+    [
+        ("token_endpoint", "http://idp.example.com/token", "insecure_endpoint"),
+        (
+            "token_endpoint_auth_methods_supported",
+            ["private_key_jwt"],
+            "unsupported_token_auth_method",
+        ),
+        ("authorization_endpoint", None, "invalid_provider_response"),
+        ("token_endpoint", None, "invalid_provider_response"),
+        ("jwks_uri", None, "invalid_provider_response"),
+    ],
+    ids=[
+        "cleartext token endpoint",
+        "unsupported auth method",
+        "no authorization endpoint",
+        "no token endpoint",
+        "no keys URL",
+    ],
+)
+async def test_sign_in_works_after_the_provider_corrects_its_metadata(
+    field: str,
+    wrong_value: object,
+    error: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """A document that fastgate refuses does not stay in the cache."""
+    correct = dict(idp.metadata)
+    idp.metadata[field] = wrong_value
+    if wrong_value is None:
+        del idp.metadata[field]
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == error
+    idp.metadata = correct
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+
+
 async def test_failed_login_does_not_start_a_session(
     idp: FakeIdP, browser: httpx2.AsyncClient
 ) -> None:
@@ -521,14 +563,16 @@ async def test_callback_with_keys_that_cannot_be_read_is_a_bad_gateway(
     assert error_of(response) == "invalid_provider_response"
 
 
-async def test_callback_with_metadata_without_a_jwks_uri_is_a_bad_gateway(
-    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+@pytest.mark.parametrize("endpoint", ["authorization_endpoint", "token_endpoint", "jwks_uri"])
+async def test_login_with_metadata_without_a_necessary_endpoint_is_a_bad_gateway(
+    endpoint: str, idp: FakeIdP, browser: httpx2.AsyncClient
 ) -> None:
-    """Without the keys URL, fastgate cannot check the ID token."""
-    del idp.metadata["jwks_uri"]
-    response = await browser.get(await sign_in())
+    """The sign-in stops before the user goes to a provider that cannot finish it."""
+    del idp.metadata[endpoint]
+    response = await browser.get("/auth/login")
     assert response.status_code == 502
     assert error_of(response) == "invalid_provider_response"
+    assert "location" not in response.headers
 
 
 @pytest.mark.parametrize(
