@@ -768,6 +768,29 @@ async def test_callback_sends_the_secret_in_the_header_by_default(
     assert idp.token_headers[0]["authorization"] == f"Basic {credentials}"
 
 
+async def test_callback_with_a_wrong_client_secret_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The provider refuses a client with a wrong secret, and the user is not signed in."""
+    idp.client_secret = "another-secret"
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "invalid_client"
+    assert (await browser.get("/me")).status_code == 401
+
+
+@pytest.mark.parametrize("method", ["client_secret_basic", "client_secret_post"])
+async def test_callback_sends_the_secret_only_in_the_way_that_the_provider_accepts(
+    method: str, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A provider that accepts one method does not get the secret in the other way."""
+    idp.metadata["token_endpoint_auth_methods_supported"] = [method]
+    assert (await browser.get(await sign_in())).status_code == 303
+    (form,) = idp.token_requests
+    assert ("client_secret" in form) == (method == "client_secret_post")
+    assert ("authorization" in idp.token_headers[0]) == (method == "client_secret_basic")
+
+
 async def test_login_with_a_provider_that_needs_another_auth_method_fails_clearly(
     idp: FakeIdP, browser: httpx2.AsyncClient
 ) -> None:
