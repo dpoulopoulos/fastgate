@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 
 from pydantic import ValidationError
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.types import Scope
 
 from fastgate.user import User
@@ -120,7 +120,7 @@ def record_activity(scope: Scope) -> None:
         session[_KEY] = {**saved, _LAST_SEEN: int(time.time())}
 
 
-async def load_user(request: Request) -> User | None:
+async def load_user(connection: HTTPConnection) -> User | None:
     """Return the signed-in user, or `None` if there is no valid session.
 
     A session is valid only for the providers of the application. After a
@@ -130,25 +130,28 @@ async def load_user(request: Request) -> User | None:
 
     With an idle timeout, a session is also not valid if the last request of
     the user is older than the idle timeout.
+
+    Args:
+        connection: The HTTP request or the WebSocket connection of the user.
     """
-    saved = request.session.get(_KEY)
-    if not isinstance(saved, dict) or not _is_live(saved, request.scope):
+    saved = connection.session.get(_KEY)
+    if not isinstance(saved, dict) or not _is_live(saved, connection.scope):
         return None
     fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _LAST_SEEN)}
     try:
         user = User.model_validate(fields)
     except ValidationError:
         return None
-    issuers = configured_issuers(request)
+    issuers = configured_issuers(connection)
     # An application without the fastgate routes has no provider to compare with.
     if issuers and user.issuer not in issuers:
         return None
     return user
 
 
-def configured_issuers(request: Request) -> set[str]:
+def configured_issuers(connection: HTTPConnection) -> set[str]:
     """Return the issuers of the providers that have routes in the application."""
-    app = request.scope.get(APP_SCOPE_KEY) or request.scope.get("app")
+    app = connection.scope.get(APP_SCOPE_KEY) or connection.scope.get("app")
     return set(_issuers_of(getattr(app, "routes", ())))
 
 
