@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -445,6 +446,96 @@ async def test_callback_with_a_claim_of_the_wrong_type_is_rejected(
     assert response.status_code == 400
     assert error_of(response) == "invalid_claim"
     assert "fastgate_session" not in browser.cookies
+
+
+async def test_failed_request_to_the_provider_is_logged_with_its_cause(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The operator sees why the request failed, and the user does not."""
+    url = await sign_in()
+    idp.down = True
+    await browser.get(url)
+    (record,) = caplog.records
+    assert record.name == "fastgate"
+    assert record.levelno == logging.ERROR
+    assert "provider_unavailable" in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], httpx2.HTTPStatusError)
+
+
+async def test_failed_login_is_logged_with_its_cause(
+    idp: FakeIdP, browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The sign-in route logs a provider failure too."""
+    idp.unreachable = True
+    await browser.get("/auth/login")
+    (record,) = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "provider_unavailable" in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], httpx2.ConnectError)
+
+
+async def test_rejected_callback_is_logged_as_a_warning(
+    browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed security check leaves a record, because it can show an attack."""
+    await sign_in()
+    await browser.get("/auth/callback?code=code-1&state=forged")
+    (record,) = caplog.records
+    assert record.name == "fastgate"
+    assert record.levelno == logging.WARNING
+    assert "mismatching_state" in record.getMessage()
+
+
+async def test_cancelled_sign_in_is_logged_as_information(
+    idp: FakeIdP, browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A user who cancels is normal, so the record is not a warning."""
+    caplog.set_level(logging.INFO, logger="fastgate")
+    idp.deny = True
+    await browser.get("/auth/login", follow_redirects=True)
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO
+    assert "access_denied" in record.getMessage()
+
+
+async def test_log_record_cannot_be_split_by_text_from_the_url(
+    browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A visitor selects the error text, so a new line in it must not start a false record."""
+    await sign_in()
+    await browser.get("/auth/callback?error=bad%0AERROR+false+record&error_description=a%0Ab")
+    (record,) = caplog.records
+    assert "\n" not in record.getMessage()
+
+
+async def test_log_records_hold_no_secrets(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The client secret, the code, the state, and the tokens stay out of the logs."""
+    caplog.set_level(logging.DEBUG, logger="fastgate")
+    url = await sign_in()
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    idp.responses[idp.token_url] = httpx2.Response(400, json={"error": "invalid_client"})
+    await browser.get(url)
+    idp.responses[idp.token_url] = HTML_PAGE
+    await browser.get(await sign_in())
+    del idp.responses[idp.token_url]
+    idp.claims["aud"] = "another-client"
+    await browser.get(await sign_in())
+    assert len(caplog.records) == 3
+    for secret in ("my-secret", "code-1", state, "access-token-1"):
+        assert secret not in caplog.text
+
+
+async def test_successful_sign_in_is_not_logged(
+    browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only a failure writes a record."""
+    caplog.set_level(logging.DEBUG, logger="fastgate")
+    await browser.get(await sign_in())
+    assert caplog.records == []
 
 
 async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
