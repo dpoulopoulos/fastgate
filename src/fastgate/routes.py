@@ -16,10 +16,21 @@ from fastgate.user import User
 
 _logger = logging.getLogger("fastgate")
 
-# What a call to the provider can raise. The last three come from an answer
-# that fastgate cannot use, for example a page that is not JSON. They are
-# general, so catch them only around a call to the provider.
-_PROVIDER_ERRORS = (AuthlibBaseError, httpx2.HTTPError, ValueError, KeyError, RuntimeError)
+# What a call to the provider can raise. All but the first two come from an
+# answer that fastgate cannot use, for example a page that is not JSON, a URL
+# with a wrong port, or a number in the place of a text. They are general, so
+# catch them only around a call to the provider. The log record has the
+# traceback, so an error in fastgate itself stays visible.
+_PROVIDER_ERRORS = (
+    AuthlibBaseError,
+    httpx2.HTTPError,
+    httpx2.InvalidURL,
+    ValueError,
+    KeyError,
+    RuntimeError,
+    TypeError,
+    AttributeError,
+)
 
 # The claim of the user that each scope gives. See OpenID Connect Core, section 5.4.
 _SCOPE_CLAIMS = {"email": "email", "profile": "name"}
