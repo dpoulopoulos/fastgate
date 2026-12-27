@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
-from conftest import OTHER_KEY, FakeIdP
+from conftest import OTHER_KEY, ROTATED_KEY, FakeIdP
 from fastapi import FastAPI
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -342,6 +342,17 @@ async def test_callback_with_a_bad_signature_is_rejected(
     response = await browser.get(await sign_in())
     assert response.status_code == 400
     assert error_of(response) == "bad_signature"
+
+
+async def test_sign_in_works_after_the_provider_changes_its_signing_key(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An ID token with an unknown key ID makes fastgate fetch the signing keys again."""
+    assert (await browser.get(await sign_in())).status_code == 303
+    idp.signing_key = ROTATED_KEY
+    idp.jwks = {"keys": [ROTATED_KEY.as_dict(private=False)]}
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert idp.calls.count(idp.jwks_url) == 2
 
 
 @pytest.mark.parametrize(

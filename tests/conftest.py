@@ -35,9 +35,11 @@ def _new_signing_key(kid: str) -> RSAKey:
     return RSAKey.generate_key(2048, parameters={"kid": kid, "use": "sig", "alg": "RS256"})
 
 
-# RSA keys are slow to make, so all the tests share these two.
+# RSA keys are slow to make, so all the tests share these.
 SIGNING_KEY = _new_signing_key("key-1")
 OTHER_KEY = _new_signing_key("key-1")
+# The key that the provider uses after it changes its key. It has a new key ID.
+ROTATED_KEY = _new_signing_key("key-2")
 
 
 class FakeIdP:
@@ -48,7 +50,8 @@ class FakeIdP:
         jwks_url: The URL of the signing keys.
         token_url: The URL of the token endpoint.
         userinfo_url: The URL of the UserInfo endpoint.
-        jwks: The signing keys that the fake returns.
+        jwks: The signing keys that the fake returns. A test can replace them, but
+            must not change them in place, because all the fakes share them.
         metadata: The discovery document that the fake returns. A test can change it.
         calls: The URLs of the requests that the fake received, in order.
         signing_key: The key that signs the ID tokens. A test can change it.
