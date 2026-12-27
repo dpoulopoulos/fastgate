@@ -576,6 +576,70 @@ async def test_login_with_metadata_without_a_necessary_endpoint_is_a_bad_gateway
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("token_endpoint", "https://idp.example.com:port/token"),
+        ("jwks_uri", "https://idp.example.com:port/jwks"),
+        ("userinfo_endpoint", "https://idp.example.com:port/userinfo"),
+        ("token_endpoint_auth_methods_supported", 7),
+        ("token_endpoint_auth_methods_supported", "client_secret_basic"),
+    ],
+    ids=["token port", "keys port", "userinfo port", "methods a number", "methods a text"],
+)
+async def test_login_with_metadata_that_is_not_usable_is_a_bad_gateway(
+    field: str,
+    value: object,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A wrong value in the metadata stops the sign-in before the user goes to the provider."""
+    idp.metadata[field] = value
+    response = await browser.get("/auth/login")
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+    assert "location" not in response.headers
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+
+@pytest.mark.parametrize(
+    ("token_response", "userinfo_answer"),
+    [
+        ({"id_token": {"sub": "user-1"}}, None),
+        ({"token_type": 7}, None),
+        ({}, httpx2.Response(200, json=None)),
+        ({}, httpx2.Response(200, json=["user-1"])),
+        ({}, httpx2.Response(200, json="user-1")),
+    ],
+    ids=[
+        "ID token an object",
+        "token type a number",
+        "null UserInfo",
+        "UserInfo a list",
+        "UserInfo a text",
+    ],
+)
+async def test_callback_with_an_answer_of_the_wrong_type_is_a_bad_gateway(
+    token_response: dict[str, Any],
+    userinfo_answer: httpx2.Response | None,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An answer with a value of the wrong type is not a server error of the application."""
+    idp.claims.update(email=None)
+    idp.token_response.update(token_response)
+    if userinfo_answer is not None:
+        idp.responses[idp.userinfo_url] = userinfo_answer
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert (await browser.get("/me")).status_code == 401
+
+
+@pytest.mark.parametrize(
     ("claim", "value"),
     [
         ("sub", 12345),

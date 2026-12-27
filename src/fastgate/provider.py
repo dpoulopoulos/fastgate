@@ -55,8 +55,9 @@ class _OIDCApp(StarletteOAuth2App):
         refuses does not stay, and the next call fetches the document again.
 
         Raises:
-            ValueError: If the document is not a JSON object, or it does not
-                have an endpoint that fastgate needs.
+            ValueError: If the document is not a JSON object, it does not
+                have an endpoint that fastgate needs, or a value has the
+                wrong type.
             OAuthError: If the issuer is not the configured one, the issuer
                 uses HTTPS and one of its endpoints does not, or the provider
                 accepts no auth method that fastgate supports.
@@ -93,8 +94,8 @@ def _check_endpoints(metadata: dict[str, Any]) -> None:
 
     Raises:
         OAuthError: If the issuer uses HTTPS and an endpoint does not.
-        ValueError: If an endpoint that fastgate needs is not there, or is
-            not text.
+        ValueError: If an endpoint that fastgate needs is not there, or an
+            endpoint is not a URL.
     """
     issuer = str(metadata.get("issuer", ""))
     # `urlsplit` returns the scheme in lower case, so `HTTPS://` is HTTPS too.
@@ -107,10 +108,23 @@ def _check_endpoints(metadata: dict[str, Any]) -> None:
                     error="insecure_endpoint",
                     description=f"The {name} {url!r} of issuer {issuer!r} must use HTTPS.",
                 )
-    for name in _REQUIRED_ENDPOINTS:
+    for name in _ENDPOINTS:
         url = metadata.get(name)
-        if not isinstance(url, str) or not url:
+        if name in _REQUIRED_ENDPOINTS and not url:
             raise ValueError(f"The discovery document of the provider has no {name}.")
+        if url is not None and not _is_url(url):
+            raise ValueError(f"The {name} in the discovery document is not a URL.")
+
+
+def _is_url(value: object) -> bool:
+    """Tell if the HTTP client can send a request to the value."""
+    if not isinstance(value, str):
+        return False
+    try:
+        httpx2.URL(value)
+    except httpx2.InvalidURL:
+        return False
+    return True
 
 
 def _token_auth_method(metadata: dict[str, Any]) -> str:
@@ -118,9 +132,12 @@ def _token_auth_method(metadata: dict[str, Any]) -> str:
 
     Raises:
         OAuthError: If the provider lists its methods, and none is supported.
+        ValueError: If the methods of the provider are not a list.
     """
     # A provider without the field accepts `client_secret_basic`.
-    supported = metadata.get("token_endpoint_auth_methods_supported") or _TOKEN_AUTH_METHODS
+    supported = metadata.get("token_endpoint_auth_methods_supported") or list(_TOKEN_AUTH_METHODS)
+    if not isinstance(supported, list):
+        raise ValueError("The token endpoint auth methods in the discovery document are no list.")
     for method in _TOKEN_AUTH_METHODS:
         if method in supported:
             return method

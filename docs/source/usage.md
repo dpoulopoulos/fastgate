@@ -191,7 +191,7 @@ The two routes can answer with these error codes. The status is `502`:
 | Error code | Meaning |
 | --- | --- |
 | `provider_unavailable` | A request to the provider failed. |
-| `invalid_provider_response` | The provider sent an answer that fastgate cannot read, for example a page that is not JSON. |
+| `invalid_provider_response` | The provider sent an answer that fastgate cannot use, for example a page that is not JSON, metadata with no token endpoint, or a value of the wrong type. |
 
 The sign-in route can also answer with these error codes. The status is `502`, because the user did
 not cause the error:
