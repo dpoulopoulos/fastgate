@@ -2,6 +2,8 @@
 
 import copy
 import hashlib
+import logging
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -11,12 +13,21 @@ from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOA
 
 from fastgate.config import ProviderConfig
 
+_logger = logging.getLogger("fastgate")
+
 # The start of the name of each Authlib client. The name is in the session
 # keys of a sign-in in progress. See `fastgate._session`.
 _CLIENT_NAME_PREFIX = "oidc_"
 # How long the user has to sign in at the provider, in seconds. After this
 # time, the saved `state`, `nonce`, and PKCE verifier are not valid.
 _SIGN_IN_STATE_LIFETIME = 600
+# How long fastgate uses the discovery document and the signing keys before
+# it fetches them again, in seconds. A provider can change its keys and its
+# endpoints, and not each change shows in a new key ID.
+_CACHE_LIFETIME = 24 * 60 * 60
+# How long fastgate waits after a refresh that failed, in seconds. A provider
+# that is down then does not get a request for each visitor.
+_REFRESH_RETRY_INTERVAL = 60
 # Keys that Authlib adds to its metadata cache. They are not provider metadata.
 _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 # The ways that fastgate can send the client secret to the token endpoint, in
@@ -51,7 +62,13 @@ class _OIDCApp(StarletteOAuth2App):
     discovery document or a JWK set of the wrong shape, before Authlib keeps it.
     It sends the client secret in a way that the provider accepts. It removes
     a `userinfo` field from the token response.
+
+    Authlib keeps the discovery document and the signing keys until the
+    process stops. This client fetches them again after `_CACHE_LIFETIME`.
     """
+
+    # The earliest time of the next refresh, after one that failed.
+    _next_refresh = 0.0
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -84,7 +101,61 @@ class _OIDCApp(StarletteOAuth2App):
         _check_endpoints(metadata)
         token_auth_method = _token_auth_method(metadata)
         super()._update_server_metadata(metadata)
+        # Authlib adds the new document to the old one. Remove the fields
+        # that the provider removed. The signing keys stay until new ones come.
+        for name in set(self.server_metadata) - set(metadata) - {"jwks"}:
+            del self.server_metadata[name]
         self.client_kwargs["token_endpoint_auth_method"] = token_auth_method
+
+    async def load_server_metadata(self) -> dict[str, Any]:
+        """Return the metadata. Fetch it again first, if it is too old.
+
+        If the refresh fails, the old metadata and the old signing keys stay
+        in use, and the next refresh waits for `_REFRESH_RETRY_INTERVAL`.
+        """
+        loaded_at = self.server_metadata.get("_loaded_at")
+        now = time.time()
+        if (
+            loaded_at is not None
+            and now - loaded_at >= _CACHE_LIFETIME
+            and now >= self._next_refresh
+        ):
+            # Set this before the first request, so that only one visitor
+            # starts the refresh.
+            self._next_refresh = now + _REFRESH_RETRY_INTERVAL
+            try:
+                await self._refresh()
+            except PROVIDER_ERRORS as error:
+                _logger.warning(
+                    "The refresh of the provider metadata failed. fastgate continues "
+                    "with the old metadata and tries again in %d seconds.",
+                    _REFRESH_RETRY_INTERVAL,
+                    exc_info=error,
+                )
+        metadata: dict[str, Any] = await super().load_server_metadata()
+        return metadata
+
+    async def _refresh(self) -> None:
+        """Fetch the discovery document again, and then the signing keys.
+
+        Each step replaces the old values only after its checks pass. Thus a
+        failure in one step leaves values that work.
+        """
+        async with self._get_session() as client:
+            response = await client.request("GET", self._server_metadata_url, withhold_token=True)
+            response.raise_for_status()
+            metadata = response.json()
+        loaded_at = self.server_metadata["_loaded_at"]
+        self._update_server_metadata(metadata)
+        if "jwks" not in self.server_metadata:
+            return
+        try:
+            await self.fetch_jwk_set(force=True)
+        except PROVIDER_ERRORS:
+            # The keys are still the old ones. Keep the old time too, so that
+            # the next refresh tries again.
+            self.server_metadata["_loaded_at"] = loaded_at
+            raise
 
     async def fetch_jwk_set(self, force: bool = False) -> Any:
         """Fetch the signing keys, then check their shape.
@@ -93,11 +164,16 @@ class _OIDCApp(StarletteOAuth2App):
             ValueError: If the answer is not a JSON object with a `keys` list
                 of one or more JSON objects.
         """
+        previous = self.server_metadata.get("jwks")
         jwk_set: object = await super().fetch_jwk_set(force)
         keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None
         if not isinstance(keys, list) or not keys or not all(isinstance(k, dict) for k in keys):
-            # Authlib put the answer in its cache. Remove it, so the next call fetches again.
-            self.server_metadata.pop("jwks", None)
+            # Authlib put the answer in its cache. Put the keys from before
+            # back. Without them, the next call fetches again.
+            if previous is None:
+                self.server_metadata.pop("jwks", None)
+            else:
+                self.server_metadata["jwks"] = previous
             raise ValueError("The JWK set of the provider has no usable keys.")
         return jwk_set
 
@@ -205,6 +281,10 @@ class Provider:
 
     Authlib fetches the discovery document and the signing keys on first use.
     It checks that the issuer matches, and it caches both.
+
+    The cache is good for 24 hours. After that, fastgate fetches the two
+    again at the next sign-in. If that fails, fastgate continues with the old
+    values, and tries again after one minute.
 
     Attributes:
         config: The configuration of the provider.
