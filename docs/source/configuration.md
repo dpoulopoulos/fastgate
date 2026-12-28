@@ -67,6 +67,28 @@ config = ProviderConfig(scopes=("openid", "email"))
 print it.
 ```
 
+### Set the Timeout
+
+By default, fastgate waits 5 seconds for the provider. Some providers need more time, for example
+one that you run on your own server, after a restart. The `timeout` argument of `Provider` sets the
+limit, in seconds. It must be more than zero:
+
+```python
+from fastgate import Provider, ProviderConfig
+
+provider = Provider(ProviderConfig(), timeout=30)
+```
+
+`timeout` is an argument of `Provider` only. It has no environment variable.
+
+The limit is for each step of one request to the provider, for example the connection or the wait
+for data. It is not a limit for the full request, or for the full sign-in, which sends up to four
+requests: for the metadata, the tokens, the signing keys, and the UserInfo. When a step takes too
+long, the answer has the status 502.
+
+If you give `Provider` your own `transport`, fastgate passes the limit to it with each request, and
+the transport applies it.
+
 ### More Than One Provider
 
 fastgate is made for one provider. You can add a second one with a second `create_router` call, and
