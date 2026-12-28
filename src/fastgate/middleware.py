@@ -91,7 +91,8 @@ class _SessionKeeper:
     It runs inside the session middleware, after Starlette read the session
     from the cookie, and before the route. It removes the values of a session
     that ended. With an idle timeout, it also reads and writes the cookie with
-    the time of the last request.
+    the time of the last request. When the answer starts, it puts the session
+    of fastgate back in the scope, for Starlette to save.
     """
 
     def __init__(self, app: ASGIApp, activity_cookie: _ActivityCookie | None) -> None:
@@ -116,13 +117,21 @@ class _SessionKeeper:
             if last_seen is not None:
                 activity[started_with] = last_seen
         end_invalid_session(scope)
-        if cookie is None or scope["type"] != "http":
+        if scope["type"] != "http":
             # A WebSocket connection sends no cookie, so it is not activity.
             await self.app(scope, receive, send)
             return
+        session = scope["session"]
 
-        async def send_with_activity(message: Message) -> None:
-            if message["type"] == "http.response.start":
+        async def send_with_session(message: Message) -> None:
+            if message["type"] != "http.response.start":
+                await send(message)
+                return
+            # A mounted application with its own `SessionMiddleware` puts its
+            # session in the same scope. Starlette saves the session that is
+            # there now, so put the one of fastgate back.
+            current, scope["session"] = scope["session"], session
+            if cookie is not None:
                 message.setdefault("headers", [])  # ASGI does not require the key.
                 headers = MutableHeaders(scope=message)
                 if started_with in activity:  # Activity until the answer starts, not ends.
@@ -136,8 +145,10 @@ class _SessionKeeper:
                 if started_with is not None and started_with != live:
                     headers.append("Set-Cookie", cookie.deletion_header(started_with))
             await send(message)
+            # The mounted application can still use its session.
+            scope["session"] = current
 
-        await self.app(scope, receive, send_with_activity)
+        await self.app(scope, receive, send_with_session)
 
 
 class _SessionMiddleware(SessionMiddleware):
