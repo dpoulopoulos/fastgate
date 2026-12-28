@@ -6,11 +6,18 @@ from typing import Any
 
 import httpx2
 from authlib.common.errors import AuthlibBaseError
+from authlib.integrations.base_client import MismatchingStateError
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 from starlette.responses import RedirectResponse
 
-from fastgate._session import ISSUER_ATTRIBUTE, clear_user, configured_issuers, save_user
+from fastgate._session import (
+    ISSUER_ATTRIBUTE,
+    clear_user,
+    configured_issuers,
+    has_sign_in_values,
+    save_user,
+)
 from fastgate.provider import PROVIDER_ERRORS, Provider
 from fastgate.user import User
 
@@ -21,6 +28,14 @@ _SCOPE_CLAIMS = {"email": "email", "profile": "name"}
 
 # The fields of `User` that do not have the name of their claim.
 _FIELD_CLAIMS = {"id": "sub", "issuer": "iss"}
+
+# The text for a callback from a browser that sent no sign-in values. The text of
+# Authlib speaks only of an attack, but the cause is often the configuration.
+_NO_SIGN_IN_VALUES = (
+    "This browser sent no values of a sign-in in progress. The usual causes: the sign-in "
+    "started at a different host than the redirect URI (for example 127.0.0.1 and "
+    "localhost), or the application uses plain HTTP with https_only=True."
+)
 
 
 def create_router(
@@ -79,8 +94,14 @@ def create_router(
             HTTPException: With the status 400 if a check fails, or 502 if a
                 request to the provider fails or its answer is not usable.
         """
+        # Authlib changes the session, so look before the call.
+        sign_in_in_progress = has_sign_in_values(request)
         try:
             token = await provider.client.authorize_access_token(request)
+        except MismatchingStateError as error:
+            if sign_in_in_progress:
+                raise _provider_failure(error, authlib_status=400) from error
+            raise _rejected(400, error.error, _NO_SIGN_IN_VALUES) from error
         except PROVIDER_ERRORS as error:
             raise _provider_failure(error, authlib_status=400) from error
         if token.get("userinfo") is None:
