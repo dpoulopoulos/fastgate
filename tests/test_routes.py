@@ -683,6 +683,40 @@ async def test_callback_with_a_claim_of_the_wrong_type_is_rejected(
     assert "fastgate_session" not in browser.cookies
 
 
+@pytest.mark.parametrize(
+    ("id_token", "userinfo", "named"),
+    [
+        ({"email": ["ada@example.com"]}, {}, "email"),
+        ({"name": {"first": "Ada"}}, {}, "name"),
+        ({"email_verified": 1}, {}, "email_verified"),
+        ({"sub": ""}, {}, "sub"),
+        ({"name": 7, "email": 7}, {}, "email, name"),
+        ({"email": None}, {"email": ["ada@example.com"]}, "email"),
+    ],
+    ids=["email", "name", "email_verified", "sub", "two claims", "email from UserInfo"],
+)
+async def test_log_record_of_a_claim_of_the_wrong_type_names_the_claim_only(
+    id_token: dict[str, Any],
+    userinfo: dict[str, Any],
+    named: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operator sees which claim is wrong, and the log holds no value of a claim."""
+    idp.claims.update(id_token)
+    idp.userinfo.update(userinfo)
+    await browser.get(await sign_in())
+    (record,) = caplog.records
+    # The full text is fixed, so no value of a claim can be in it.
+    assert record.getMessage() == (
+        "Sign-in rejected: error='invalid_claim' "
+        f"description='Claims with the wrong type or an empty value: {named}.'"
+    )
+    assert record.exc_info is None
+
+
 async def test_failed_request_to_the_provider_is_logged_with_its_cause(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
 ) -> None:
