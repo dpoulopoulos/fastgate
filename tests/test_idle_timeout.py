@@ -395,3 +395,15 @@ async def test_sign_out_still_deletes_the_cookie(
     await browser.post("/auth/logout")
     assert "__Host-fastgate_session" not in browser.cookies
     assert (await browser.get("/me")).status_code == 401
+
+
+async def test_user_stays_signed_in_after_the_idle_timeout_is_turned_off(
+    browser: httpx2.AsyncClient, sign_in: SignIn, provider: Provider
+) -> None:
+    """The cookies from before the change still work, and the answer sets no cookie."""
+    await browser.get(await sign_in())
+    app = make_app(provider, max_age=MAX_AGE)
+    async with open_browser(app, cookies=browser.cookies) as client:
+        response = await client.get("/me")
+    assert response.status_code == 200
+    assert "set-cookie" not in response.headers
