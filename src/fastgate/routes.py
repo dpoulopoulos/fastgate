@@ -14,8 +14,8 @@ from starlette.responses import RedirectResponse
 from fastgate._session import (
     CLIENT_ATTRIBUTE,
     clear_user,
-    configured_issuers,
     has_sign_in_values,
+    is_configured_client,
     save_user,
 )
 from fastgate.provider import PROVIDER_ERRORS, Provider
@@ -65,12 +65,14 @@ def create_router(
             HTTPException: With the status 502 if fastgate cannot get valid
                 metadata from the provider.
         """
-        if provider.config.issuer not in configured_issuers(request):
+        if not is_configured_client(request, provider.config.issuer, provider.config.client_id):
             # The search for the routes reads how FastAPI keeps them. This
-            # record shows a version of FastAPI that keeps them differently.
+            # record shows a version of FastAPI that keeps them differently, or
+            # a wrapper that hides the application with the routes.
             _logger.error(
                 "fastgate cannot find its routes in the application, so it cannot check "
-                "which provider signed a user in."
+                "which provider signed a user in. If it finds the routes of a different "
+                "client, it refuses the session."
             )
         try:
             return await provider.client.authorize_redirect(request, provider.config.redirect_uri)

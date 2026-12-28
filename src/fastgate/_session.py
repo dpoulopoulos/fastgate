@@ -211,9 +211,9 @@ def _valid_user(saved: object, scope: Scope) -> User | None:
     return user
 
 
-def configured_issuers(connection: HTTPConnection) -> frozenset[str]:
-    """Return the issuers of the providers that have routes in the application."""
-    return frozenset(issuer for issuer, _ in _configured_clients(connection.scope))
+def is_configured_client(connection: HTTPConnection, issuer: str, client_id: str) -> bool:
+    """Tell if the search of the application finds the routes of this client."""
+    return (issuer, client_id) in _configured_clients(connection.scope)
 
 
 def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
