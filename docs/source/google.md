@@ -114,11 +114,13 @@ Put the values in the `.env` file of your application:
 
 ```bash
 FASTGATE_ISSUER=https://accounts.google.com
-FASTGATE_CLIENT_ID=<your-client-id>.apps.googleusercontent.com
+FASTGATE_CLIENT_ID=<your-client-id>
 FASTGATE_CLIENT_SECRET=<your-client-secret>
 FASTGATE_REDIRECT_URI=http://localhost:8000/auth/callback
 SESSION_SECRET=<a-long-random-text>
 ```
+
+The client ID ends with `.apps.googleusercontent.com`. Copy all of it.
 
 The issuer URL of Google is always `https://accounts.google.com`, with no `/` at the end.
 
@@ -138,7 +140,8 @@ Your application gets a new address when you deploy it, and Google must know it:
 1. If the audience is **External**, publish the application, or add each user as a test user.
 
 Use a different client for each environment, for example one for development and one for
-production. Then a secret that leaks from one environment does not open the other one.
+production. Then a secret that leaks from one environment does not open the other one. Set
+`FASTGATE_CLIENT_ID` and `FASTGATE_CLIENT_SECRET` to the values of the client of that environment.
 
 ## Things to Know About Google
 
