@@ -161,7 +161,7 @@ def starlette_app(provider: Provider) -> FastAPI:
     app.add_middleware(
         SessionMiddleware,
         secret_key=SECRET_KEY,
-        session_cookie="fastgate_session",
+        session_cookie="__Host-fastgate_session",
         https_only=True,
     )
     app.include_router(create_router(provider), prefix="/auth")

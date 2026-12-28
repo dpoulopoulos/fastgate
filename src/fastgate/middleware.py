@@ -25,6 +25,10 @@ SESSION_COOKIE = "fastgate_session"
 # The start of the name of the cookie with the time of the last request. The
 # ID of the session follows. Only an application with an idle timeout has it.
 ACTIVITY_COOKIE_PREFIX = "fastgate_activity_"
+# With the `Secure` flag, the names of the two cookies start with this prefix.
+# A browser accepts such a name only for a cookie that is `Secure`, has
+# `Path=/`, and has no `Domain`. Thus a different subdomain cannot set it.
+_HOST_PREFIX = "__Host-"
 # The shortest secret key that fastgate accepts, in characters. A visitor
 # gets a signed cookie from the sign-in route, and can test guesses of a
 # short key against it offline.
@@ -51,11 +55,12 @@ class _ActivityCookie:
         # The salt makes the signature different from the one of the session cookie.
         self._serializer = URLSafeSerializer(secret_key, salt="fastgate.activity")
         self._max_age = idle_timeout
+        self._name_prefix = _cookie_name(ACTIVITY_COOKIE_PREFIX, https_only)
         self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
 
     def read(self, scope: Scope, session: str) -> int | None:
         """Return the time of the last request of the session, or `None` if no cookie proves it."""
-        value = HTTPConnection(scope).cookies.get(ACTIVITY_COOKIE_PREFIX + session)
+        value = HTTPConnection(scope).cookies.get(self._name_prefix + session)
         if value is None:
             return None
         try:
@@ -70,12 +75,12 @@ class _ActivityCookie:
     def header(self, session: str) -> str:
         """Return the `Set-Cookie` value that saves this moment for the session."""
         value = self._serializer.dumps({"sid": session, "seen": int(time.time())})
-        name = ACTIVITY_COOKIE_PREFIX + session
+        name = self._name_prefix + session
         return f"{name}={value}; Max-Age={self._max_age}; {self._flags}"
 
     def deletion_header(self, session: str) -> str:
         """Return the `Set-Cookie` value that deletes the cookie of the session."""
-        name = ACTIVITY_COOKIE_PREFIX + session
+        name = self._name_prefix + session
         return f"{name}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
 
 
@@ -187,7 +192,8 @@ def add_session_middleware(
     """Add Starlette's `SessionMiddleware` to the application, with safe defaults.
 
     The cookie is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`. It holds
-    the sign-in values and the signed-in user.
+    the sign-in values and the signed-in user. Its name is
+    `__Host-fastgate_session`, so a different subdomain cannot set it.
 
     Starlette has only one session for each request. The application shares
     it with fastgate, so it must not add a `SessionMiddleware` of its own.
@@ -202,11 +208,12 @@ def add_session_middleware(
         idle_timeout: The longest time between two requests of a signed-in
             user, in whole seconds. After that time with no request, the user is
             signed out. fastgate keeps the time of the last request in a
-            second cookie, `fastgate_activity_` and the ID of the session.
+            second cookie, `__Host-fastgate_activity_` and the ID of the session.
             Each answer to a signed-in user sends that cookie again. The
             default is no idle timeout.
         https_only: Set the `Secure` flag. Turn this off only for local
-            development on plain HTTP.
+            development on plain HTTP. Without it, the names of the cookies
+            have no `__Host-` prefix.
 
     Raises:
         ValueError: If `secret_key` has fewer than 32 characters, or
@@ -239,12 +246,17 @@ def add_session_middleware(
     app.add_middleware(
         _SessionMiddleware,
         secret_key=secret_key,
-        session_cookie=SESSION_COOKIE,
+        session_cookie=_cookie_name(SESSION_COOKIE, https_only),
         max_age=max_age,
         idle_timeout=idle_timeout,
         same_site="lax",
         https_only=https_only,
     )
+
+
+def _cookie_name(name: str, https_only: bool) -> str:
+    """Return the name of a cookie, with the `__Host-` prefix if the cookie is `Secure`."""
+    return _HOST_PREFIX + name if https_only else name
 
 
 def _check_seconds(name: str, value: object) -> None:

@@ -86,7 +86,7 @@ async def test_response_without_headers_is_activity_of_a_signed_in_user(
     await browser.get(await sign_in())
     response = await browser.get("/raw/")
     assert response.status_code == 204
-    assert response.headers["set-cookie"].startswith("fastgate_activity_")
+    assert response.headers["set-cookie"].startswith("__Host-fastgate_activity_")
 
 
 async def test_active_user_is_signed_out_at_max_age(
@@ -126,7 +126,7 @@ def activity_cookies(browser: httpx2.AsyncClient) -> dict[str, str]:
     return {
         cookie.name: cookie.value or ""
         for cookie in browser.cookies.jar
-        if cookie.name.startswith("fastgate_activity_")
+        if cookie.name.startswith("__Host-fastgate_activity_")
     }
 
 
@@ -138,7 +138,7 @@ async def test_answer_to_a_signed_in_user_does_not_send_the_session_again(
     clock.advance(60)
     cookies = (await browser.get("/me")).headers.get_list("set-cookie")
     assert len(cookies) == 1
-    assert cookies[0].startswith("fastgate_activity_")
+    assert cookies[0].startswith("__Host-fastgate_activity_")
 
 
 async def test_activity_cookie_has_safe_attributes(
@@ -196,6 +196,21 @@ async def test_sign_in_works_when_a_middleware_copies_the_scope(
         assert (await client.get("/me")).status_code == 200
 
 
+async def test_activity_cookie_without_secure_flag_has_no_prefix(
+    provider: Provider, idp: FakeIdP
+) -> None:
+    """On plain HTTP, the two cookies keep the names with no prefix, and the sign-in works."""
+    app = make_app(provider, idle_timeout=IDLE_TIMEOUT, https_only=False)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://app.example.com"
+    ) as browser:
+        response = await browser.get("/auth/login")
+        await browser.get(idp.authorize(response.headers["location"]))
+        (activity, session) = sorted(cookie.name for cookie in browser.cookies.jar)
+    assert activity.startswith("fastgate_activity_")
+    assert session == "fastgate_session"
+
+
 async def test_activity_cookie_holds_no_user(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
     """The second cookie has only the ID of the session and a time."""
     await browser.get(await sign_in())
@@ -203,7 +218,7 @@ async def test_activity_cookie_holds_no_user(browser: httpx2.AsyncClient, sign_i
     payload = value.split(".")[0]
     content = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     assert set(content) == {"sid", "seen"}
-    assert name == f"fastgate_activity_{content['sid']}"
+    assert name == f"__Host-fastgate_activity_{content['sid']}"
 
 
 async def test_session_cookie_alone_does_not_sign_the_user_in(
@@ -222,7 +237,7 @@ async def test_changed_activity_cookie_does_not_sign_the_user_in(
     """A person cannot write a newer time, because the cookie is signed."""
     await browser.get(await sign_in())
     ((name, value),) = activity_cookies(browser).items()
-    payload = {"sid": name.removeprefix("fastgate_activity_"), "seen": 4_000_000_000}
+    payload = {"sid": name.removeprefix("__Host-fastgate_activity_"), "seen": 4_000_000_000}
     forged = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     browser.cookies.delete(name)
     browser.cookies.set(name, f"{forged}.{value.split('.')[1]}", domain="app.example.com")
@@ -252,7 +267,7 @@ async def test_session_cookie_is_not_an_activity_cookie(
     """The two cookies have different signatures, so one cannot stand in for the other."""
     await browser.get(await sign_in())
     (name,) = activity_cookies(browser)
-    session_value = browser.cookies["fastgate_session"]
+    session_value = browser.cookies["__Host-fastgate_session"]
     browser.cookies.delete(name)
     browser.cookies.set(name, session_value, domain="app.example.com")
     assert (await browser.get("/me")).status_code == 401
@@ -265,6 +280,20 @@ async def test_sign_out_deletes_the_activity_cookie(
     await browser.get(await sign_in())
     await browser.post("/auth/logout")
     assert activity_cookies(browser) == {}
+
+
+async def test_deletion_of_the_cookies_has_the_attributes_of_the_prefix(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A browser ignores a `__Host-` header without `Secure` and `Path=/`, also to delete."""
+    await browser.get(await sign_in())
+    headers = (await browser.post("/auth/logout")).headers.get_list("set-cookie")
+    assert len(headers) == 2
+    for header in headers:
+        assert header.startswith("__Host-")
+        assert "secure" in header.lower()
+        assert "path=/;" in header.lower()
+        assert "domain=" not in header.lower()
 
 
 async def test_new_sign_in_deletes_the_activity_cookie_of_the_old_session(
@@ -286,7 +315,7 @@ async def test_end_of_the_idle_timeout_deletes_the_activity_cookie(
     clock.advance(IDLE_TIMEOUT + 1)
     await browser.get("/")
     assert activity_cookies(browser) == {}
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 async def test_visitor_who_is_not_signed_in_gets_no_cookie(browser: httpx2.AsyncClient) -> None:
@@ -300,5 +329,5 @@ async def test_sign_out_still_deletes_the_cookie(
     """The idle timeout does not write the user back at sign-out."""
     await browser.get(await sign_in())
     await browser.post("/auth/logout")
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
     assert (await browser.get("/me")).status_code == 401

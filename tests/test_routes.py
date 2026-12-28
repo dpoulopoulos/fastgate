@@ -280,7 +280,7 @@ async def test_failed_login_does_not_start_a_session(
     """A sign-in that cannot start leaves no cookie."""
     idp.down = True
     await browser.get("/auth/login")
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 async def test_callback_saves_the_user_in_the_session(
@@ -340,7 +340,7 @@ async def test_failed_callback_does_not_sign_the_user_in(
     """A rejected callback leaves no session."""
     idp.claims["aud"] = "another-client"
     await browser.get(await sign_in())
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 async def test_callback_cannot_be_used_twice(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
@@ -675,7 +675,7 @@ async def test_callback_with_a_claim_of_the_wrong_type_is_rejected(
     response = await browser.get(await sign_in())
     assert response.status_code == 400
     assert error_of(response) == "invalid_claim"
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 @pytest.mark.parametrize(
@@ -989,7 +989,7 @@ async def test_callback_does_not_save_the_access_token(
     """The access token is only for the UserInfo request, and no cookie holds it."""
     idp.claims.update(email=None, name=None)
     response = await browser.get(await sign_in())
-    cookie = response.cookies["fastgate_session"].split(".")[0]
+    cookie = response.cookies["__Host-fastgate_session"].split(".")[0]
     assert "access-token-1" not in base64.b64decode(cookie).decode()
 
 
@@ -1119,7 +1119,7 @@ async def test_logout_deletes_the_cookie(browser: httpx2.AsyncClient, sign_in: S
     """The browser does not keep the session cookie after sign-out."""
     await browser.get(await sign_in())
     await browser.post("/auth/logout")
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 async def test_logout_redirects_to_the_home_page(

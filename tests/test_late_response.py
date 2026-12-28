@@ -215,5 +215,5 @@ async def test_session_that_reaches_max_age_during_a_request_is_not_renewed(
     """
     clock.advance(1201)
     await late_answer()
-    assert not any(name.startswith("fastgate_activity_") for name in browser.cookies)
+    assert not any(name.startswith("__Host-fastgate_activity_") for name in browser.cookies)
     assert (await browser.get("/me")).status_code == 401
