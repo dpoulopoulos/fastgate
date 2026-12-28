@@ -393,7 +393,7 @@ def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
     """Return a function that reads the session that a response saved in its cookie."""
 
     def _read_session(response: httpx2.Response) -> dict[str, Any]:
-        payload = response.cookies["fastgate_session"].split(".")[0]
+        payload = response.cookies["__Host-fastgate_session"].split(".")[0]
         session: dict[str, Any] = json.loads(base64.b64decode(payload))
         return session
 

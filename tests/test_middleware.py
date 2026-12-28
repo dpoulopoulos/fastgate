@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, SignIn
+from conftest import SECRET_KEY, FakeIdP, SignIn
 from fastapi import FastAPI
 from pydantic import SecretBytes, SecretStr
 from starlette.middleware.gzip import GZipMiddleware
@@ -37,9 +37,17 @@ async def test_session_cookie_lives_for_eight_hours_by_default(set_cookie_of: Se
 
 
 async def test_session_cookie_has_its_own_name(set_cookie_of: SetCookieOf) -> None:
-    """The cookie has the name that the documentation gives."""
+    """The cookie has the name that the documentation gives, with the `__Host-` prefix."""
     app = FastAPI()
     add_session_middleware(app, secret_key=SECRET_KEY)
+    # `set_cookie_of` returns the header in lower case.
+    assert (await set_cookie_of(app)).startswith("__host-fastgate_session=")
+
+
+async def test_session_cookie_without_secure_flag_has_no_prefix(set_cookie_of: SetCookieOf) -> None:
+    """A browser refuses a `__Host-` cookie that is not `Secure`, so plain HTTP has no prefix."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key=SECRET_KEY, https_only=False)
     assert (await set_cookie_of(app)).startswith("fastgate_session=")
 
 
@@ -65,6 +73,30 @@ async def test_request_after_sign_in_does_not_renew_the_cookie(
     response = await browser.get("/me")
     assert response.status_code == 200
     assert "set-cookie" not in response.headers
+
+
+async def test_cookie_of_another_subdomain_does_not_replace_the_session(
+    browser: httpx2.AsyncClient,
+    other_browser: httpx2.AsyncClient,
+    idp: FakeIdP,
+) -> None:
+    """A different subdomain cannot set the `__Host-` name of the session cookie."""
+    response = await browser.get("/auth/login")
+    await browser.get(idp.authorize(response.headers["location"]))
+    idp.claims = {"sub": "attacker"}
+    idp.userinfo = {"sub": "attacker"}
+    response = await other_browser.get("/auth/login")
+    await other_browser.get(idp.authorize(response.headers["location"]))
+    ((name, value),) = browser.cookies.items()
+    (attacker_value,) = other_browser.cookies.values()
+
+    # A browser sends the older cookie first, and Starlette keeps the last value of a name. The
+    # test writes the header, because the client of the tests uses a different order.
+    browser.cookies.clear()
+    cookies = f"{name}={value}; fastgate_session={attacker_value}"
+    response = await browser.get("/me", headers={"cookie": cookies})
+
+    assert response.json()["id"] == "user-1"
 
 
 @pytest.mark.parametrize(

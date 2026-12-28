@@ -86,10 +86,10 @@ async def test_cookie_holds_no_values_after_a_time_limit(
     clock.advance(BEFORE_THE_NOTE)
     await browser.post("/note")
     clock.advance(seconds)
-    assert "fastgate_session" in browser.cookies
+    assert "__Host-fastgate_session" in browser.cookies
     response = await browser.get("/note")
-    assert "fastgate_session=null;" in response.headers["set-cookie"]
-    assert "fastgate_session" not in browser.cookies
+    assert "__Host-fastgate_session=null;" in response.headers["set-cookie"]
+    assert "__Host-fastgate_session" not in browser.cookies
 
 
 async def test_note_stays_while_the_session_is_live(

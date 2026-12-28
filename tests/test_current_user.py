@@ -48,5 +48,5 @@ async def test_protected_route_responds_401_with_a_forged_cookie(
     user = {"id": "user-1", "issuer": "https://idp.example.com", "exp": 4_000_000_000}
     payload = base64.b64encode(json.dumps({"_fastgate_user": user}).encode()).decode()
     forged = f"{payload}.aaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    browser.cookies.set("fastgate_session", forged)
+    browser.cookies.set("__Host-fastgate_session", forged)
     assert (await browser.get("/me")).status_code == 401
