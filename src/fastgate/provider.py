@@ -57,6 +57,7 @@ PROVIDER_ERRORS = (
     httpx2.HTTPError,
     httpx2.InvalidURL,
     ValueError,
+    OverflowError,
     KeyError,
     RuntimeError,
     TypeError,
