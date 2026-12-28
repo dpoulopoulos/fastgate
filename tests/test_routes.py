@@ -477,6 +477,45 @@ async def test_callback_with_a_wrong_code_is_rejected(
     assert error_of(response) == "invalid_grant"
 
 
+@pytest.mark.parametrize(
+    ("body", "error", "description"),
+    [
+        (
+            rb'{"error": "invalid_grant", "error_description": "Ada \ud83d is too old"}',
+            "invalid_grant",
+            "Ada \ufffd is too old",
+        ),
+        (rb'{"error": "invalid_grant \ud83d"}', "invalid_grant \ufffd", ""),
+        (rb'{"error": 1e999}', "inf", ""),
+    ],
+    ids=["half of an emoji in the description", "half of an emoji in the code", "infinity"],
+)
+async def test_callback_with_a_provider_error_that_json_cannot_hold_is_rejected(
+    body: bytes,
+    error: str,
+    description: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """An error of the provider that does not fit in JSON still reaches the user."""
+    idp.responses[idp.token_url] = httpx2.Response(400, content=body)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert response.json()["detail"] == {"error": error, "error_description": description}
+
+
+async def test_callback_with_half_of_an_emoji_in_the_token_header_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The error text can quote the header of the ID token, which the provider writes."""
+    header = base64.urlsafe_b64encode(rb'{"alg":"RS256","kid":"key-\ud83d"}').rstrip(b"=")
+    idp.token_response["id_token"] = f"{header.decode()}.e30.c2lnbmF0dXJl"
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert "\ufffd" in response.json()["detail"]["error_description"]
+
+
 async def test_callback_with_a_bad_signature_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:

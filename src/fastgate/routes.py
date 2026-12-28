@@ -19,7 +19,7 @@ from fastgate._session import (
     save_user,
 )
 from fastgate.provider import PROVIDER_ERRORS, Provider
-from fastgate.user import User
+from fastgate.user import User, _without_halves
 
 _logger = logging.getLogger("fastgate")
 
@@ -201,7 +201,8 @@ def _rejected(
     FastAPI does not log an `HTTPException`, so this is the only record of the
     failure. A visitor can select `error` and `description` in the callback
     URL. Thus the record uses `%r`, and a new line in them cannot start a
-    false record.
+    false record. The provider can send a value that JSON cannot hold, so the
+    answer has the values as `_as_text` gives them.
 
     Args:
         status_code: The status of the answer.
@@ -215,5 +216,14 @@ def _rejected(
         _logger.info("Sign-in cancelled: error=%r description=%r", error, description)
     else:
         _logger.warning("Sign-in rejected: error=%r description=%r", error, description)
-    detail = {"error": error, "error_description": description}
+    detail = {"error": _as_text(error), "error_description": _as_text(description)}
     return HTTPException(status_code=status_code, detail=detail)
+
+
+def _as_text(value: object) -> str:
+    """Return the value as text that a JSON answer can hold.
+
+    Authlib gives the error of the provider as it is. It can have half of a
+    character, or it can be a number such as infinity.
+    """
+    return _without_halves(str(value))
