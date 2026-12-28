@@ -188,6 +188,18 @@ than 32 characters. Make a key with this command:
 user:~$ python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
+The key is a `str`. For another type, also `bytes` or a pydantic `SecretStr`,
+`add_session_middleware` raises a `TypeError`. If your settings keep the key in a `SecretStr`, give
+its value with `get_secret_value()`:
+
+```python
+class Settings(BaseSettings):
+    session_secret: SecretStr
+
+
+add_session_middleware(app, secret_key=Settings().session_secret.get_secret_value())
+```
+
 ### Your Own Session Values
 
 Starlette has only one session for each request. fastgate shares it with your application, so you
