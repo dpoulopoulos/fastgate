@@ -192,8 +192,12 @@ Some things to know about the idle timeout:
   example from a slow report, cannot put an old session back after a sign-out.
 - A session is live only with the two cookies. Each sign-in makes a new ID, so the time of one
   session does not count for another one.
-- The time of the last request is the time of the answer. A request that runs for a long time is
-  thus activity until it ends.
+- The time of the last request is the time when its answer starts. A request that needs a long time
+  before its answer is thus activity until then.
+- An answer that your application streams, for example server-sent events or a large download, is
+  not activity after its start. If your users watch a stream for longer than the idle timeout, let
+  the page send a small request to your application from time to time, more often than the idle
+  timeout.
 - fastgate can save that time only with an answer. While a slow request runs, the other requests of
   the browser do not see it. With a timeout of 15 minutes, a user can start a slow report 10
   minutes after the last request, and open the next page 6 minutes later, before the report

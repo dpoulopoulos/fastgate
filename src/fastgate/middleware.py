@@ -101,9 +101,9 @@ class _SessionKeeper:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Prove the last activity, end a session that is not valid, then continue.
 
-        The answer to a signed-in user saves the time of the answer as the
-        last activity. The session itself does not change, so the answer does
-        not send the session cookie again.
+        The answer to a signed-in user saves the time when the answer starts
+        as the last activity. The session itself does not change, so the
+        answer does not send the session cookie again.
         """
         cookie = self.activity_cookie
         started_with = session_id(scope) if cookie is not None else None
@@ -124,7 +124,7 @@ class _SessionKeeper:
             if message["type"] == "http.response.start":
                 message.setdefault("headers", [])  # ASGI does not require the key.
                 headers = MutableHeaders(scope=message)
-                if started_with in activity:  # The request is activity until it ends.
+                if started_with in activity:  # Activity until the answer starts, not ends.
                     activity[started_with] = int(time.time())
                 live = live_session_id(scope)
                 if live is not None:
