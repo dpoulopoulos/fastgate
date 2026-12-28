@@ -1,5 +1,6 @@
 """Configuration for one OIDC provider."""
 
+import re
 from typing import Annotated, Any, Self
 from urllib.parse import urlsplit
 
@@ -15,6 +16,12 @@ from pydantic_core import InitErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _NonEmptyStr = Annotated[str, Field(min_length=1)]
+# A host name, or an IP address. `\w` includes the letters of an international name,
+# and an IPv6 address can end with a zone such as `%25eth0`. A variable that nothing
+# replaced, such as `${HOST}` or `%HOST%`, does not match.
+_HOST = re.compile(r"[\w.-]+|[0-9a-f:.]+(%[\w.-]+)?")
+# White space, the start of a fragment, and the braces of a variable that nothing replaced.
+_NOT_IN_A_URL = re.compile(r"[\s#{}]")
 
 
 class ProviderConfig(BaseSettings):
@@ -47,16 +54,33 @@ class ProviderConfig(BaseSettings):
     @field_validator("issuer", "redirect_uri")
     @classmethod
     def _require_absolute_url(cls, value: str) -> str:
-        """Reject a value that is not an absolute HTTP or HTTPS URL.
+        """Reject a value that is not an absolute HTTP or HTTPS URL that a request can use.
+
+        This finds a mistake at startup, and not at the first sign-in: a
+        variable that nothing replaced such as `${PORT}`, a wrong port, white
+        space, or a fragment. RFC 6749 does not permit a fragment in the
+        redirect URI, and OIDC Discovery does not permit one in the issuer.
 
         The value stays as it is, because the issuer must be equal to the
         `iss` claim.
         """
-        parts = urlsplit(value)
-        if value != value.strip() or parts.scheme not in ("http", "https") or not parts.hostname:
+        try:
+            parts = urlsplit(value)
+            # `port` raises a `ValueError` if it is not a number from 0 to 65535.
+            usable = (
+                not _NOT_IN_A_URL.search(value)
+                and parts.scheme in ("http", "https")
+                and _HOST.fullmatch(parts.hostname or "") is not None
+                and parts.port != 0
+            )
+        except ValueError:
+            # The text of this error can show a part of the value.
+            usable = False
+        if not usable:
             raise ValueError(
-                "must be an absolute URL that starts with https:// or http://, "
-                "with no spaces around it"
+                "must be an absolute URL that starts with https:// or http://, with a "
+                "host name, with a port from 1 to 65535 if it has a port, and with no "
+                "white space, no fragment (#), and no { or } in it"
             )
         return value
 
