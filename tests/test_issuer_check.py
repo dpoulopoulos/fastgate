@@ -7,8 +7,10 @@ from typing import Annotated
 import httpx2
 import pytest
 from conftest import ISSUER, FakeIdP
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.requests import HTTPConnection
+from starlette.routing import BaseRoute, Match
 from starlette.types import Receive, Scope, Send
 
 from fastgate import (
@@ -193,3 +195,74 @@ async def test_issuer_check_works_with_the_session_middleware_of_starlette(
         assert (await c.get("/me")).status_code == 200
         after_restart = starlette_app(Provider(make_config(issuer=issuer)))
         assert await status_of_me(after_restart, c) == status
+
+
+class SearchCounter(BaseRoute):
+    """A route that matches no request and counts the searches for the providers."""
+
+    def __init__(self) -> None:
+        """Start with no search."""
+        self.searches = 0
+
+    @property
+    def endpoint(self) -> None:
+        """Count one search, which reads the endpoint of each route one time."""
+        self.searches += 1
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        """Match no request."""
+        return Match.NONE, {}
+
+
+@pytest.mark.parametrize("idle_timeout", [None, 900])
+async def test_one_request_searches_the_routes_at_most_one_time(
+    idle_timeout: int | None, idp: FakeIdP, provider: Provider
+) -> None:
+    """The check of the provider does not repeat the search in one request."""
+    app = FastAPI()
+    add_session_middleware(
+        app,
+        secret_key="test-secret-key-with-more-than-32-characters",
+        idle_timeout=idle_timeout,
+    )
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+    counter = SearchCounter()
+    app.router.routes.append(counter)
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        await c.get(idp.authorize((await c.get("/auth/login")).headers["location"]))
+        # The sign-in route also does the check, for a user who is signed in.
+        for path in ("/me", "/auth/login"):
+            counter.searches = 0
+            assert (await c.get(path)).status_code in (200, 302)
+            assert counter.searches == 1
+
+
+async def test_next_request_finds_the_routes_that_were_added(
+    browser: httpx2.AsyncClient, sign_in: SignIn, make_config: MakeConfig
+) -> None:
+    """The result of one request does not count for the next one."""
+    await browser.get(await sign_in())
+    app = new_app()
+    add_me_route(app)
+    assert await status_of_me(app, browser) == 200
+    provider = Provider(make_config(issuer=OTHER_ISSUER))
+    app.include_router(create_router(provider), prefix="/auth")
+    assert await status_of_me(app, browser) == 401
+
+
+async def test_each_application_of_a_request_has_its_own_providers(
+    make_config: MakeConfig,
+) -> None:
+    """Without the fastgate middleware, a mounted application changes `scope["app"]`."""
+    with_issuer, with_other_issuer = FastAPI(), FastAPI()
+    for app, issuer in ((with_issuer, ISSUER), (with_other_issuer, OTHER_ISSUER)):
+        app.include_router(create_router(Provider(make_config(issuer=issuer))))
+    user = User(id="user-1", issuer=ISSUER)
+    session = {"_fastgate_user": {**user.model_dump(), "exp": 2**32}}
+    scope = {"type": "http", "session": session, "app": with_issuer}
+    assert await current_user(HTTPConnection(scope)) == user
+    scope["app"] = with_other_issuer
+    with pytest.raises(HTTPException):
+        await current_user(HTTPConnection(scope))
