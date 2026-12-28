@@ -295,6 +295,16 @@ async def test_metadata_without_a_necessary_endpoint_names_the_endpoint(
         await provider.metadata()
 
 
+@pytest.mark.parametrize("document", [b"[]", b"1", b"null"])
+async def test_metadata_that_is_not_a_json_object_is_rejected(
+    document: bytes, idp: FakeIdP, provider: Provider
+) -> None:
+    """A discovery document of another JSON type gives the documented error."""
+    idp.responses[idp.discovery_url] = httpx2.Response(200, content=document)
+    with pytest.raises(ValueError, match="not a JSON object"):
+        await provider.metadata()
+
+
 class ClosableTransport(httpx2.AsyncBaseTransport):
     """A transport that refuses requests after it is closed, as a real transport does.
 
