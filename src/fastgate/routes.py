@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from starlette.responses import RedirectResponse
 
 from fastgate._session import (
-    ISSUER_ATTRIBUTE,
+    CLIENT_ATTRIBUTE,
     clear_user,
     configured_issuers,
     has_sign_in_values,
@@ -115,7 +115,7 @@ def create_router(
         except ValidationError as error:
             description = _wrong_claims(error)
             raise _rejected(400, "invalid_claim", description) from error
-        await save_user(request, user)
+        await save_user(request, user, client_id=provider.config.client_id)
         return RedirectResponse(after_login, status_code=303)
 
     @router.post("/logout")
@@ -128,10 +128,10 @@ def create_router(
         await clear_user(request)
         return RedirectResponse(after_logout, status_code=303)
 
-    # `current_user` accepts a session only from a provider of the application.
-    # It finds the providers through this mark on the route handlers.
+    # `current_user` accepts a session only from a client of the application.
+    # It finds the clients through this mark on the route handlers.
     for endpoint in (login, callback, logout):
-        setattr(endpoint, ISSUER_ATTRIBUTE, provider.config.issuer)
+        setattr(endpoint, CLIENT_ATTRIBUTE, (provider.config.issuer, provider.config.client_id))
     return router
 
 

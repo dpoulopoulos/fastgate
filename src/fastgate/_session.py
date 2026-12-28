@@ -32,19 +32,21 @@ ACTIVITY_SCOPE_KEY = "fastgate.activity"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
-# Where `_configured_issuers` keeps its result for one request, in the ASGI
-# scope: the application that it searched, and the issuers that it found.
-_ISSUERS_SCOPE_KEY = "fastgate.issuers"
-# The attribute of each fastgate route handler that holds the issuer of its
-# provider. `load_user` finds the configured issuers through it.
-ISSUER_ATTRIBUTE = "_fastgate_issuer"
+# Where `_configured_clients` keeps its result for one request, in the ASGI
+# scope: the application that it searched, and the clients that it found.
+_CLIENTS_SCOPE_KEY = "fastgate.clients"
+# The attribute of each fastgate route handler that holds the issuer and the
+# client ID of its provider. `load_user` finds the configured clients through it.
+CLIENT_ATTRIBUTE = "_fastgate_client"
 
 # The application shares the session with fastgate. The key has a prefix, so
 # that a value of the application, for example `user`, does not collide.
 _KEY = "_fastgate_user"
-# The values that fastgate saves with the user: the end of the session, and
-# with an idle timeout the ID of the session. They are not fields of `User`.
+# The values that fastgate saves with the user: the end of the session, the
+# client ID of the provider, and with an idle timeout the ID of the session.
+# They are not fields of `User`.
 _EXPIRES_AT = "exp"
+_CLIENT_ID = "aud"
 _SESSION_ID = "sid"
 # The start of the keys where Authlib keeps the values of a sign-in in
 # progress, for a client with a name that starts with `oidc_`. See
@@ -52,7 +54,7 @@ _SESSION_ID = "sid"
 _SIGN_IN_PREFIX = "_state_oidc_"
 
 
-async def save_user(request: Request, user: User) -> None:
+async def save_user(request: Request, user: User, *, client_id: str | None = None) -> None:
     """Sign the user in. This removes the old session values first.
 
     The values of the other sign-ins in progress stay, so that a sign-in in
@@ -60,7 +62,11 @@ async def save_user(request: Request, user: User) -> None:
     that is too old.
 
     The cookie is signed but not encrypted. Thus it holds only the fields of
-    `User`, the expiry time, and the ID of the session, and no tokens.
+    `User`, the expiry time, the client ID, and the ID of the session, and no
+    tokens.
+
+    `client_id` is the client that the provider signed the user in to. An
+    application with fastgate routes refuses a session without it.
 
     The expiry time is fixed here, at sign-in. Starlette counts the `max_age`
     of the cookie from the last time that it sent the cookie, and it sends
@@ -77,6 +83,8 @@ async def save_user(request: Request, user: User) -> None:
     _remove_values(request.session)
     now = int(time.time())
     saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
+    if client_id is not None:
+        saved[_CLIENT_ID] = client_id
     if _idle_timeout(request.scope) is not None:
         session_id = secrets.token_hex(16)
         saved[_SESSION_ID] = session_id
@@ -170,10 +178,12 @@ def end_invalid_session(scope: Scope) -> None:
 async def load_user(connection: HTTPConnection) -> User | None:
     """Return the signed-in user, or `None` if there is no valid session.
 
-    A session is valid only for the providers of the application. After a
-    change of the provider, a user of the old provider is thus signed out. The
-    subject of that user can be the subject of a different person at the new
-    provider.
+    A session is valid only for the providers of the application, with their
+    issuer and client ID. After a change of the provider, a user of the old
+    provider is thus signed out. The subject of that user can be the subject of
+    a different person at the new provider. A session of a different client of
+    the same provider is also not valid, because the provider can let a person
+    use one client and not the other one.
 
     With an idle timeout, a session is also not valid if the last request of
     the user is older than the idle timeout.
@@ -188,25 +198,29 @@ def _valid_user(saved: object, scope: Scope) -> User | None:
     """Return the user of a saved session, or `None` if the session is not valid."""
     if not isinstance(saved, dict) or not _is_live(saved, scope):
         return None
-    fields = {k: v for k, v in saved.items() if k not in (_EXPIRES_AT, _SESSION_ID)}
+    own_keys = (_EXPIRES_AT, _CLIENT_ID, _SESSION_ID)
+    fields = {k: v for k, v in saved.items() if k not in own_keys}
     try:
         user = User.model_validate(fields)
     except ValidationError:
         return None
-    issuers = _configured_issuers(scope)
+    clients = _configured_clients(scope)
     # An application without the fastgate routes has no provider to compare with.
-    if issuers and user.issuer not in issuers:
+    if clients and (user.issuer, saved.get(_CLIENT_ID)) not in clients:
         return None
     return user
 
 
 def configured_issuers(connection: HTTPConnection) -> frozenset[str]:
     """Return the issuers of the providers that have routes in the application."""
-    return _configured_issuers(connection.scope)
+    return frozenset(issuer for issuer, _ in _configured_clients(connection.scope))
 
 
-def _configured_issuers(scope: Scope) -> frozenset[str]:
-    """Return the issuers of the providers that have routes in the application of the scope.
+def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
+    """Return the clients of the providers that have routes in the application of the scope.
+
+    A client is the issuer of a provider and the client ID of the application
+    there.
 
     A search reads all the routes, so one request does it only one time for
     each application. The next request searches again, because an application
@@ -214,16 +228,16 @@ def _configured_issuers(scope: Scope) -> frozenset[str]:
     the application is `scope["app"]`, which changes in a mounted application.
     """
     app = scope.get(APP_SCOPE_KEY) or scope.get("app")
-    found = scope.get(_ISSUERS_SCOPE_KEY)
+    found = scope.get(_CLIENTS_SCOPE_KEY)
     if found is None or found[0] is not app:
-        found = (app, frozenset(_issuers_of(getattr(app, "routes", ()))))
-        scope[_ISSUERS_SCOPE_KEY] = found
-    issuers: frozenset[str] = found[1]
-    return issuers
+        found = (app, frozenset(_clients_of(getattr(app, "routes", ()))))
+        scope[_CLIENTS_SCOPE_KEY] = found
+    clients: frozenset[tuple[str, str]] = found[1]
+    return clients
 
 
-def _issuers_of(routes: Iterable[object]) -> Iterator[str]:
-    """Find the issuers of the fastgate routes, also in routers and mounted applications.
+def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
+    """Find the clients of the fastgate routes, also in routers and mounted applications.
 
     Starlette gives the routes of a mounted application in `routes`. FastAPI
     keeps an included router in `original_router`. That attribute is not a
@@ -231,12 +245,12 @@ def _issuers_of(routes: Iterable[object]) -> Iterator[str]:
     finds it. See `fastgate.routes`.
     """
     for route in routes:
-        issuer = getattr(getattr(route, "endpoint", None), ISSUER_ATTRIBUTE, None)
-        if isinstance(issuer, str):
-            yield issuer
-        yield from _issuers_of(getattr(route, "routes", None) or ())
+        client = getattr(getattr(route, "endpoint", None), CLIENT_ATTRIBUTE, None)
+        if isinstance(client, tuple):
+            yield client
+        yield from _clients_of(getattr(route, "routes", None) or ())
         included = getattr(route, "original_router", None)
-        yield from _issuers_of(getattr(included, "routes", None) or ())
+        yield from _clients_of(getattr(included, "routes", None) or ())
 
 
 async def clear_user(request: Request) -> None:
