@@ -313,12 +313,13 @@ Some things to know about the shared session:
 - The cookie is signed, not encrypted, and a browser accepts about 4 KB. Keep your values small, and
   do not put secrets in them.
 
-fastgate cannot find these two cases, so you must prevent them:
+A mounted sub-application can have its own `SessionMiddleware`, for example an admin panel, and a
+request to it keeps the user signed in. Its cookie needs a name that fastgate does not use. The
+default name of Starlette is fine. Inside the sub-application, `request.session` is its own
+session. Thus it does not have your values, and `current_user` answers 401 there.
 
-- A `SessionMiddleware` that you add after the call to `add_session_middleware`.
-- A mounted sub-application with its own `SessionMiddleware`, for example an admin panel. When it
-  writes to its session, it replaces the content of the `__Host-fastgate_session` cookie, and the user is
-  signed out.
+fastgate cannot find this case, so you must prevent it: a `SessionMiddleware` that you add after
+the call to `add_session_middleware`.
 
 ```{warning}
 Do not put the secret key in your code. Read it from an environment variable or from a secret store.
