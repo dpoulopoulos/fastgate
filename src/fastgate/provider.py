@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx2
 from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
+from joserfc.jwk import JWKRegistry
 
 from fastgate.config import ProviderConfig
 
@@ -65,6 +66,7 @@ class _OIDCApp(StarletteOAuth2App):
 
     It refuses an endpoint less secure than the issuer. It also refuses a
     discovery document or a JWK set of the wrong shape, before Authlib keeps it.
+    It removes the keys that it cannot read from the JWK set.
     It sends the client secret in a way that the provider accepts. It removes
     a `userinfo` field from the token response.
 
@@ -76,6 +78,8 @@ class _OIDCApp(StarletteOAuth2App):
     _next_refresh = 0.0
     # The time of the last request for the signing keys.
     _keys_requested_at = 0.0
+    # The last JWK set that passed the checks of `fetch_jwk_set`.
+    _checked_jwk_set: object = None
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -185,18 +189,24 @@ class _OIDCApp(StarletteOAuth2App):
             raise
 
     async def fetch_jwk_set(self, force: bool = False) -> Any:
-        """Fetch the signing keys, then check their shape.
+        """Return the signing keys that fastgate can read. Fetch them first, if needed.
+
+        The checks run one time for each new set, so the warning about a key
+        does not come again at each sign-in.
 
         Raises:
-            ValueError: If the answer is not a JSON object with a `keys` list
-                of one or more JSON objects.
+            ValueError: If the answer is not a JSON object with a `keys` list,
+                or fastgate can read none of the keys.
         """
         previous = self.server_metadata.get("jwks")
         if force or not previous:
             self._keys_requested_at = time.time()
         jwk_set: object = await super().fetch_jwk_set(force)
+        if jwk_set is self._checked_jwk_set:
+            return jwk_set
         keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None
-        if not isinstance(keys, list) or not keys or not all(isinstance(k, dict) for k in keys):
+        usable = _readable_keys(keys) if isinstance(keys, list) else []
+        if not isinstance(jwk_set, dict) or not usable:
             # Authlib put the answer in its cache. Put the keys from before
             # back. Without them, the next call fetches again.
             if previous is None:
@@ -204,7 +214,36 @@ class _OIDCApp(StarletteOAuth2App):
             else:
                 self.server_metadata["jwks"] = previous
             raise ValueError("The JWK set of the provider has no usable keys.")
-        return jwk_set
+        checked = {**jwk_set, "keys": usable}
+        self.server_metadata["jwks"] = self._checked_jwk_set = checked
+        return checked
+
+
+def _readable_keys(keys: list[object]) -> list[dict[str, Any]]:
+    """Return the keys that fastgate can read, and log a warning for each other one.
+
+    joserfc stops the import of a full set at most keys that it cannot read.
+    RFC 7517, section 5, says to ignore such a key. An ignored key adds no
+    trust: a token that needs it is refused.
+    """
+    readable = []
+    for key in keys:
+        if not isinstance(key, dict):
+            _logger.warning("Ignored a key of the provider that is not a JSON object.")
+            continue
+        try:
+            JWKRegistry.import_key(key)
+        # joserfc raises `JoseError` for most keys, but for example `KeyError`
+        # for an unknown curve. Each error means that fastgate cannot use the key.
+        except Exception as error:
+            _logger.warning(
+                "Ignored a key of the provider that fastgate cannot read: kid=%r error=%r",
+                key.get("kid"),
+                error,
+            )
+        else:
+            readable.append(key)
+    return readable
 
 
 def _check_endpoints(metadata: dict[str, Any]) -> None:
@@ -411,12 +450,14 @@ class Provider:
         """Return the signing keys of the provider.
 
         Returns:
-            A copy of the JWK set from the `jwks_uri` of the provider.
+            A copy of the JWK set from the `jwks_uri` of the provider, without
+            the keys that fastgate cannot read.
 
         Raises:
             authlib.integrations.starlette_client.OAuthError: If the metadata
                 is not valid. See `metadata`.
             httpx2.HTTPError: If a request to the provider fails.
-            ValueError: If the discovery document or the JWK set has the wrong shape.
+            ValueError: If the discovery document or the JWK set has the wrong
+                shape, or fastgate can read none of the keys.
         """
         return copy.deepcopy(dict(await self.client.fetch_jwk_set()))
