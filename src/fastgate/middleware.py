@@ -1,5 +1,6 @@
 """The session cookie of fastgate."""
 
+import re
 import time
 from typing import Literal
 
@@ -21,10 +22,8 @@ from fastgate._session import (
     session_id,
 )
 
-SESSION_COOKIE = "fastgate_session"
-# The start of the name of the cookie with the time of the last request. The
-# ID of the session follows. Only an application with an idle timeout has it.
-ACTIVITY_COOKIE_PREFIX = "fastgate_activity_"
+# The characters that the name of a cookie can have: a `token` of RFC 9110.
+_COOKIE_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 # With the `Secure` flag, the names of the two cookies start with this prefix.
 # A browser accepts such a name only for a cookie that is `Secure`, has
 # `Path=/`, and has no `Domain`. Thus a different subdomain cannot set it.
@@ -50,12 +49,14 @@ class _ActivityCookie:
     does not count for another one.
     """
 
-    def __init__(self, secret_key: str, idle_timeout: int, https_only: bool) -> None:
+    def __init__(
+        self, secret_key: str, idle_timeout: int, https_only: bool, cookie_name: str
+    ) -> None:
         """Make the signer and the attributes of the cookie."""
         # The salt makes the signature different from the one of the session cookie.
         self._serializer = URLSafeSerializer(secret_key, salt="fastgate.activity")
         self._max_age = idle_timeout
-        self._name_prefix = _cookie_name(ACTIVITY_COOKIE_PREFIX, https_only)
+        self._name_prefix = _cookie_name(f"{cookie_name}_activity_", https_only)
         self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
 
     def read(self, scope: Scope, session: str) -> int | None:
@@ -149,7 +150,7 @@ class _SessionMiddleware(SessionMiddleware):
         self,
         app: ASGIApp,
         secret_key: str,
-        session_cookie: str,
+        cookie_name: str,
         max_age: int,
         same_site: Literal["lax", "strict", "none"],
         https_only: bool,
@@ -160,12 +161,14 @@ class _SessionMiddleware(SessionMiddleware):
         Each request goes through `_SessionKeeper`.
         """
         activity_cookie = (
-            None if idle_timeout is None else _ActivityCookie(secret_key, idle_timeout, https_only)
+            None
+            if idle_timeout is None
+            else _ActivityCookie(secret_key, idle_timeout, https_only, cookie_name)
         )
         super().__init__(
             _SessionKeeper(app, activity_cookie),
             secret_key=secret_key,
-            session_cookie=session_cookie,
+            session_cookie=_cookie_name(f"{cookie_name}_session", https_only),
             max_age=max_age,
             same_site=same_site,
             https_only=https_only,
@@ -188,12 +191,14 @@ def add_session_middleware(
     max_age: int = SESSION_LIFETIME,
     idle_timeout: int | None = None,
     https_only: bool = True,
+    cookie_name: str = "fastgate",
 ) -> None:
     """Add Starlette's `SessionMiddleware` to the application, with safe defaults.
 
     The cookie is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`. It holds
     the sign-in values and the signed-in user. Its name is
-    `__Host-fastgate_session`, so a different subdomain cannot set it.
+    `__Host-fastgate_session`, so a different subdomain cannot set it. The
+    argument `cookie_name` changes the `fastgate` part of the name.
 
     Starlette has only one session for each request. The application shares
     it with fastgate, so it must not add a `SessionMiddleware` of its own.
@@ -214,10 +219,15 @@ def add_session_middleware(
         https_only: Set the `Secure` flag. Turn this off only for local
             development on plain HTTP. Without it, the names of the cookies
             have no `__Host-` prefix.
+        cookie_name: The part of the names of the cookies that is specific to
+            the application: `__Host-<cookie_name>_session`. A browser does not
+            separate the cookies of two ports or two paths, so give each
+            application on one host its own name.
 
     Raises:
-        ValueError: If `secret_key` has fewer than 32 characters, or
-            `max_age` or `idle_timeout` is zero or less.
+        ValueError: If `secret_key` has fewer than 32 characters, `max_age`
+            or `idle_timeout` is zero or less, or `cookie_name` has a
+            character that the name of a cookie cannot have.
         TypeError: If `secret_key` is not a `str`, or `max_age` or
             `idle_timeout` is not an `int`.
         RuntimeError: If the application already has a `SessionMiddleware`.
@@ -237,6 +247,11 @@ def add_session_middleware(
     _check_seconds("max_age", max_age)
     if idle_timeout is not None:
         _check_seconds("idle_timeout", idle_timeout)
+    if not _COOKIE_NAME.fullmatch(cookie_name):
+        raise ValueError(
+            f"cookie_name must be one or more letters, digits, or !#$%&'*+-.^_`|~, "
+            f"not {cookie_name!r}."
+        )
     if any(_is_session_middleware(middleware.cls) for middleware in app.user_middleware):
         raise RuntimeError(
             "The application already has a SessionMiddleware. Starlette has only one session "
@@ -246,7 +261,7 @@ def add_session_middleware(
     app.add_middleware(
         _SessionMiddleware,
         secret_key=secret_key,
-        session_cookie=_cookie_name(SESSION_COOKIE, https_only),
+        cookie_name=cookie_name,
         max_age=max_age,
         idle_timeout=idle_timeout,
         same_site="lax",
