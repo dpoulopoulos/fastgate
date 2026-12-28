@@ -131,6 +131,12 @@ the `Secure` flag, and that is the default.
     user:~$ uv run --env-file .env uvicorn main:app
     ```
 
+    ```{warning}
+    Use `localhost` in your browser, not the `http://127.0.0.1:8000` that `uvicorn` prints. The
+    redirect URI is at `localhost`, so a sign-in that starts at `127.0.0.1` fails with
+    `mismatching_state`.
+    ```
+
 1. Open <http://localhost:8000/me> in your browser. You are not signed in, so the answer is:
 
     ```json
