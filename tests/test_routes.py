@@ -918,6 +918,18 @@ async def test_callback_keeps_email_verified_of_the_id_token_for_its_own_email(
     assert (await browser.get("/me")).json()["email_verified"] is False
 
 
+async def test_callback_ignores_email_verified_of_userinfo_without_an_email(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Without an email, there is no address that `email_verified` can describe."""
+    idp.claims["email"] = None
+    idp.userinfo.update(email=None, email_verified=True)
+    await browser.get(await sign_in())
+    user = (await browser.get("/me")).json()
+    assert user["email"] is None
+    assert user["email_verified"] is None
+
+
 async def test_callback_rejects_userinfo_of_another_user(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
