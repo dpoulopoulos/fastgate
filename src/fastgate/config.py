@@ -1,6 +1,7 @@
 """Configuration for one OIDC provider."""
 
 from typing import Annotated, Any, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     Field,
@@ -42,6 +43,22 @@ class ProviderConfig(BaseSettings):
     client_secret: Annotated[SecretStr, Field(min_length=1)]
     redirect_uri: _NonEmptyStr
     scopes: tuple[str, ...] = ("openid", "profile", "email")
+
+    @field_validator("issuer", "redirect_uri")
+    @classmethod
+    def _require_absolute_url(cls, value: str) -> str:
+        """Reject a value that is not an absolute HTTP or HTTPS URL.
+
+        The value stays as it is, because the issuer must be equal to the
+        `iss` claim.
+        """
+        parts = urlsplit(value)
+        if value != value.strip() or parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(
+                "must be an absolute URL that starts with https:// or http://, "
+                "with no spaces around it"
+            )
+        return value
 
     @field_validator("scopes")
     @classmethod

@@ -9,10 +9,10 @@ variable or from an argument.
 
 | Environment variable | Argument | Required | Description |
 | --- | --- | --- | --- |
-| `FASTGATE_ISSUER` | `issuer` | Yes | The issuer URL of the provider, exactly as the provider publishes it. |
+| `FASTGATE_ISSUER` | `issuer` | Yes | The issuer URL of the provider, exactly as the provider publishes it. It must be an absolute URL that starts with `https://` or `http://`. |
 | `FASTGATE_CLIENT_ID` | `client_id` | Yes | The client ID that the provider gave to your application. |
 | `FASTGATE_CLIENT_SECRET` | `client_secret` | Yes | The client secret that the provider gave to your application. |
-| `FASTGATE_REDIRECT_URI` | `redirect_uri` | Yes | The callback URL of your application. Register the same URL at the provider. |
+| `FASTGATE_REDIRECT_URI` | `redirect_uri` | Yes | The callback URL of your application. It must be an absolute URL that starts with `https://` or `http://`. Register the same URL at the provider. |
 | `FASTGATE_SCOPES` | `scopes` | No | The scopes to request. The default is `openid`, `profile`, and `email`. |
 
 ### Read the Settings from the Environment
