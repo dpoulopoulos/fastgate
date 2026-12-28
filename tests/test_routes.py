@@ -414,7 +414,9 @@ async def test_callback_without_the_sign_in_values_gives_the_usual_causes(
     assert description == (
         "This browser sent no values of a sign-in in progress. The usual causes: the sign-in "
         "started at a different host than the redirect URI (for example 127.0.0.1 and "
-        "localhost), or the application uses plain HTTP with https_only=True."
+        "localhost), the application uses plain HTTP with https_only=True, or, only with the "
+        "SessionMiddleware of Starlette, the sign-in made the session cookie larger than a "
+        "browser accepts."
     )
     (record,) = caplog.records
     assert description in record.getMessage()
