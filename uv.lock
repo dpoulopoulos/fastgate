@@ -529,7 +529,10 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "itsdangerous" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
     { name = "pydantic-settings" },
+    { name = "starlette" },
 ]
 
 [package.dev-dependencies]
@@ -551,7 +554,10 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "httpx2", specifier = ">=2.18.1" },
     { name = "itsdangerous", specifier = ">=2.2.0" },
+    { name = "pydantic", specifier = ">=2.10.4" },
+    { name = "pydantic-core", specifier = ">=2.27.2" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "starlette", specifier = ">=1.6.0" },
 ]
 
 [package.metadata.requires-dev]
