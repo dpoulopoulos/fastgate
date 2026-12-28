@@ -128,6 +128,9 @@ class _SessionKeeper:
                 if started_with in activity:  # Activity until the answer starts, not ends.
                     activity[started_with] = int(time.time())
                 live = live_session_id(scope)
+                if started_with is not None or live is not None:
+                    # The cookie is for one user, so a shared cache must not reuse it.
+                    headers.add_vary_header("Cookie")
                 if live is not None:
                     headers.append("Set-Cookie", cookie.header(live))
                 if started_with is not None and started_with != live:
