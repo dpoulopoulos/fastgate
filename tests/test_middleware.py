@@ -7,6 +7,7 @@ from datetime import timedelta
 import httpx2
 import pytest
 from fastapi import FastAPI
+from pydantic import SecretBytes, SecretStr
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -95,6 +96,24 @@ def test_secret_key_of_the_minimum_length_is_accepted() -> None:
 def test_secret_key_from_the_documented_command_is_accepted() -> None:
     """The command in the documentation makes a key that fastgate accepts."""
     add_session_middleware(FastAPI(), secret_key=secrets.token_urlsafe(32))
+
+
+@pytest.mark.parametrize(
+    "secret_key",
+    [SecretStr("k" * 40), SecretStr("short"), SecretBytes(b"k" * 40), b"k" * 40],
+    ids=["SecretStr", "short SecretStr", "SecretBytes", "bytes"],
+)
+def test_secret_key_that_is_not_a_str_is_rejected(secret_key: object) -> None:
+    """Starlette signs with `str(secret_key)`, which is `**********` for a `SecretStr`."""
+    with pytest.raises(TypeError, match="secret_key must be a str, not"):
+        add_session_middleware(FastAPI(), secret_key=secret_key)  # type: ignore[arg-type]
+
+
+def test_secret_key_type_error_does_not_show_the_key() -> None:
+    """A `bytes` key shows its content in `str()`, so the message must not contain it."""
+    with pytest.raises(TypeError, match="get_secret_value") as error:
+        add_session_middleware(FastAPI(), secret_key=b"my-private-key" * 3)  # type: ignore[arg-type]
+    assert "my-private-key" not in str(error.value)
 
 
 def test_second_session_middleware_is_rejected() -> None:
