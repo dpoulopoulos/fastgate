@@ -191,8 +191,8 @@ def add_session_middleware(
 
     Args:
         app: The application.
-        secret_key: The key that signs the cookie, with 32 or more characters.
-            Keep it secret. A new key signs out all the users.
+        secret_key: The key that signs the cookie, a `str` with 32 or more
+            characters. Keep it secret. A new key signs out all the users.
         max_age: The lifetime of the session, in whole seconds, from the
             sign-in. No later request makes it longer. The session ends at most
             8 hours after sign-in, also when `max_age` is longer.
@@ -208,9 +208,17 @@ def add_session_middleware(
     Raises:
         ValueError: If `secret_key` has fewer than 32 characters, or
             `max_age` or `idle_timeout` is zero or less.
-        TypeError: If `max_age` or `idle_timeout` is not an `int`.
+        TypeError: If `secret_key` is not a `str`, or `max_age` or
+            `idle_timeout` is not an `int`.
         RuntimeError: If the application already has a `SessionMiddleware`.
     """
+    # Starlette signs with `str(secret_key)`. For a pydantic `SecretStr`, that
+    # is always `**********`, so anybody could forge a session.
+    if not isinstance(secret_key, str):
+        raise TypeError(
+            f"secret_key must be a str, not {type(secret_key).__name__}. "
+            "For a pydantic SecretStr, use secret_key.get_secret_value()."
+        )
     if len(secret_key) < _MIN_SECRET_KEY_LENGTH:
         raise ValueError(
             f"secret_key must have {_MIN_SECRET_KEY_LENGTH} or more characters. Make one with: "
