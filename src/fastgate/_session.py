@@ -239,18 +239,30 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
 def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
     """Find the clients of the fastgate routes, also in routers and mounted applications.
 
-    Starlette gives the routes of a mounted application in `routes`. FastAPI
-    keeps an included router in `original_router`. That attribute is not a
-    public API of FastAPI, so the sign-in route checks that this search still
-    finds it. See `fastgate.routes`.
+    Starlette gives the routes of a mounted application in `routes`, but not
+    of one inside a middleware. See `_routes_behind`. FastAPI keeps an included
+    router in `original_router`. That attribute is not a public API of FastAPI,
+    so the sign-in route checks that this search still finds it. See
+    `fastgate.routes`.
     """
     for route in routes:
         client = getattr(getattr(route, "endpoint", None), CLIENT_ATTRIBUTE, None)
         if isinstance(client, tuple):
             yield client
-        yield from _clients_of(getattr(route, "routes", None) or ())
+        yield from _clients_of(getattr(route, "routes", None) or _routes_behind(route))
         included = getattr(route, "original_router", None)
         yield from _clients_of(getattr(included, "routes", None) or ())
+
+
+def _routes_behind(route: object) -> Iterable[object]:
+    """Return the routes of an application that is mounted inside a middleware.
+
+    By convention, a middleware keeps the application that it wraps in `app`.
+    """
+    app = getattr(route, "app", None)
+    while app is not None and not hasattr(app, "routes"):
+        app = getattr(app, "app", None)
+    return getattr(app, "routes", None) or ()
 
 
 async def clear_user(request: Request) -> None:
