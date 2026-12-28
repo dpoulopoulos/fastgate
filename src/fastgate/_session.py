@@ -32,6 +32,9 @@ ACTIVITY_SCOPE_KEY = "fastgate.activity"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
+# Where `_configured_issuers` keeps its result for one request, in the ASGI
+# scope: the application that it searched, and the issuers that it found.
+_ISSUERS_SCOPE_KEY = "fastgate.issuers"
 # The attribute of each fastgate route handler that holds the issuer of its
 # provider. `load_user` finds the configured issuers through it.
 ISSUER_ATTRIBUTE = "_fastgate_issuer"
@@ -192,15 +195,26 @@ def _valid_user(saved: object, scope: Scope) -> User | None:
     return user
 
 
-def configured_issuers(connection: HTTPConnection) -> set[str]:
+def configured_issuers(connection: HTTPConnection) -> frozenset[str]:
     """Return the issuers of the providers that have routes in the application."""
     return _configured_issuers(connection.scope)
 
 
-def _configured_issuers(scope: Scope) -> set[str]:
-    """Return the issuers of the providers that have routes in the application of the scope."""
+def _configured_issuers(scope: Scope) -> frozenset[str]:
+    """Return the issuers of the providers that have routes in the application of the scope.
+
+    A search reads all the routes, so one request does it only one time for
+    each application. The next request searches again, because an application
+    can add routes at any time. Without the session middleware of fastgate,
+    the application is `scope["app"]`, which changes in a mounted application.
+    """
     app = scope.get(APP_SCOPE_KEY) or scope.get("app")
-    return set(_issuers_of(getattr(app, "routes", ())))
+    found = scope.get(_ISSUERS_SCOPE_KEY)
+    if found is None or found[0] is not app:
+        found = (app, frozenset(_issuers_of(getattr(app, "routes", ()))))
+        scope[_ISSUERS_SCOPE_KEY] = found
+    issuers: frozenset[str] = found[1]
+    return issuers
 
 
 def _issuers_of(routes: Iterable[object]) -> Iterator[str]:
