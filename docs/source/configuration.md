@@ -326,6 +326,16 @@ session. Thus it does not have your values, and `current_user` answers 401 there
 fastgate cannot find this case, so you must prevent it: a `SessionMiddleware` that you add after
 the call to `add_session_middleware`.
 
+A mounted sub-application can also have its own fastgate session, for example a customer portal
+with a sign-in of its own. Call `add_session_middleware` for it, with its own `cookie_name` and
+`secret_key`. The two sessions stay apart: a sign-in, a sign-out, and an `idle_timeout` of one
+application do not change the other one. A request to the sub-application still counts as activity
+in the main application.
+
+The main application does not need fastgate for this. An application with the `SessionMiddleware` of
+Starlette can mount an application that uses fastgate, and each of the two keeps its own session.
+The two cookies need different names here too.
+
 ```{warning}
 Do not put the secret key in your code. Read it from an environment variable or from a secret store.
 ```
