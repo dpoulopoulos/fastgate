@@ -2,12 +2,13 @@
 
 import base64
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 import httpx2
 import pytest
 from conftest import SECRET_KEY, Clock, FakeIdP, SignIn, add_me_route, make_app, open_browser
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -62,6 +63,35 @@ async def test_request_to_a_public_route_is_activity(
     await browser.get("/")
     clock.advance(IDLE_TIMEOUT - 10)
     assert (await browser.get("/me")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("duration", "status"),
+    [(IDLE_TIMEOUT - 10, 200), (IDLE_TIMEOUT + 1, 401)],
+    ids=["shorter than the idle timeout", "longer than the idle timeout"],
+)
+async def test_streamed_answer_is_activity_only_at_its_start(
+    duration: int,
+    status: int,
+    app: FastAPI,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+) -> None:
+    """The idle time starts with the first part of a streamed answer, not with the last one."""
+
+    async def parts() -> AsyncIterator[str]:
+        yield "first"
+        clock.advance(duration)
+        yield "last"
+
+    @app.get("/stream")
+    async def stream() -> StreamingResponse:
+        return StreamingResponse(parts())
+
+    await browser.get(await sign_in())
+    assert (await browser.get("/stream")).text == "firstlast"
+    assert (await browser.get("/me")).status_code == status
 
 
 async def send_no_headers(scope: Scope, receive: Receive, send: Send) -> None:
