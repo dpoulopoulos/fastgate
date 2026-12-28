@@ -175,8 +175,8 @@ Some things to know about the session:
 - The cookie has the name `__Host-fastgate_session`. See [Cookie Names](#cookie-names).
 - The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
 - A session ends `max_age` seconds after the sign-in. fastgate saves this time in the session at
-  sign-in. A request that sends the cookie again does not move it, for example a new visit to the
-  sign-in route, or a route of yours that writes to `request.session`.
+  sign-in. A request that sends the cookie again does not move it, for example a route of yours that
+  writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
 - Each application and each environment, for example staging and production, needs its own
@@ -193,6 +193,7 @@ The names of the cookies of fastgate depend on `cookie_name` and `https_only`. W
 | Cookie | `https_only=True` (default) | `https_only=False` |
 | --- | --- | --- |
 | Session | `__Host-fastgate_session` | `fastgate_session` |
+| Values of one sign-in in progress | `__Host-fastgate_sign_in_` and the `state` of the sign-in | `fastgate_sign_in_` and the `state` of the sign-in |
 | Time of the last request, only with an `idle_timeout` | `__Host-fastgate_activity_` and the ID of the session | `fastgate_activity_` and the ID of the session |
 
 A browser accepts a cookie with the [`__Host-`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#cookie_prefixes)
@@ -221,11 +222,30 @@ not need this.
 add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"], cookie_name="reports")
 ```
 
-The names are then `__Host-reports_session` and `__Host-reports_activity_` and the ID of the
-session. The name can have letters, digits, and the characters ``!#$%&'*+-.^_`|~``. For another
-character, `add_session_middleware` raises a `ValueError`. A new name signs out all the users one
-time. A second service that uses fastgate to read the cookie needs the same `cookie_name`, as it
-needs the same `secret_key`.
+The names then start with `__Host-reports_`, for example `__Host-reports_session`. The name can have
+letters, digits, and the characters ``!#$%&'*+-.^_`|~``. For another character,
+`add_session_middleware` raises a `ValueError`. A new name signs out all the users one time.
+A second service that uses fastgate to read the cookie needs the same `cookie_name`, as it needs the
+same `secret_key`.
+
+### Sign-Ins in Progress
+
+fastgate keeps the values of each sign-in in progress (the `state`, the `nonce`, and the PKCE
+verifier) in a signed cookie of its own. Some things to know about these cookies:
+
+- The sign-in route does not save the session. Thus its answer, also a late one, cannot undo a
+  sign-out or bring the session of an earlier user back. If the session of the request already ended,
+  the answer deletes the session cookie, as the answer of each other route does.
+- A user can start sign-ins in more than one tab, also at the same moment, and finish each of them.
+- Each cookie lives for 10 minutes. The callback deletes the cookie of its sign-in, and a sign-out
+  deletes all of them.
+- A new sign-in keeps only the newest four of the others. Sign-ins that start at the same moment do
+  not see each other, so a browser can have more than five for a short time.
+- An application that uses the `SessionMiddleware` of Starlette in place of `add_session_middleware`
+  does not have these cookies. There the values are in the session, and sign-ins that run at the same
+  moment can cancel each other.
+- Earlier versions of fastgate kept these values in the session cookie. A user who is at the provider
+  while you update must start the sign-in again.
 
 ### Idle Timeout
 
@@ -244,7 +264,7 @@ Some things to know about the idle timeout:
 
 - Each request of a signed-in user is activity, also a request to a route without `current_user`.
   A page that calls your application in the background thus keeps the user signed in.
-- fastgate keeps the time of the last request in a second cookie. Its name is
+- fastgate keeps the time of the last request in a cookie of its own. Its name is
   `__Host-fastgate_activity_` and the ID of the session (see [Cookie Names](#cookie-names)). It is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`, and it holds
   only the ID and the time. Each answer to a signed-in user has a `Set-Cookie` header for it.
 - Each answer with that header also has `Vary: Cookie`, also for a public page or a static file.
@@ -253,8 +273,8 @@ Some things to know about the idle timeout:
   `Vary` is not safe here: set it to keep no answer that has a `Set-Cookie` header.
 - The session cookie does not go back with each answer. Thus an answer that arrives late, for
   example from a slow report, cannot put an old session back after a sign-out.
-- A session is live only with the two cookies. Each sign-in makes a new ID, so the time of one
-  session does not count for another one.
+- A session is live only with this cookie and the session cookie. Each sign-in makes a new ID, so the
+  time of one session does not count for another one.
 - The time of the last request is the time when its answer starts. A request that needs a long time
   before its answer is thus activity until then.
 - An answer that your application streams, for example server-sent events or a large download, is
@@ -309,8 +329,8 @@ Some things to know about the shared session:
 
 - Do not add a `SessionMiddleware` of your own. `add_session_middleware` raises a `RuntimeError` if
   the application already has one.
-- fastgate keeps the user in the key `_fastgate_user`, and the sign-in values in keys that start
-  with `_state_oidc_`. Do not use these keys.
+- fastgate keeps the user in the key `_fastgate_user`. With the `SessionMiddleware` of Starlette, it
+  also keeps the sign-in values in keys that start with `_state_oidc_`. Do not use these keys.
 - Sign-in and sign-out remove all your values from the session. Thus a value of a visitor does not
   pass to the user who signs in, and no value stays after sign-out.
 - The end of the session of a user also removes all your values. The session ends after `max_age`,
