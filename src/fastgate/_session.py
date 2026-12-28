@@ -23,7 +23,7 @@ SESSION_LIFETIME = 8 * 60 * 60
 # in the ASGI scope of each request.
 MAX_AGE_SCOPE_KEY = "fastgate.max_age"
 # Where the session middleware of fastgate puts its idle timeout, in the ASGI
-# scope of each request. Without an idle timeout, the key is not there.
+# scope of each request. Without an idle timeout, the value is `None`.
 IDLE_TIMEOUT_SCOPE_KEY = "fastgate.idle_timeout"
 # Where the session middleware of fastgate puts the time of the last request
 # of each session that it could prove, in the ASGI scope of each request. The

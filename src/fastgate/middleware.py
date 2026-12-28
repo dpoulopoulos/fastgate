@@ -32,6 +32,15 @@ _HOST_PREFIX = "__Host-"
 # gets a signed cookie from the sign-in route, and can test guesses of a
 # short key against it offline.
 _MIN_SECRET_KEY_LENGTH = 32
+# The keys of the ASGI scope that hold the session of one application, and the
+# facts about it. A mounted application writes its own values to them.
+_SCOPE_KEYS = (
+    "session",
+    MAX_AGE_SCOPE_KEY,
+    APP_SCOPE_KEY,
+    IDLE_TIMEOUT_SCOPE_KEY,
+    ACTIVITY_SCOPE_KEY,
+)
 
 
 class _ActivityCookie:
@@ -190,12 +199,32 @@ class _SessionMiddleware(SessionMiddleware):
         self.idle_timeout = idle_timeout
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Put the facts in the scope, then handle the session."""
+        """Put the facts in the scope, then handle the session.
+
+        A mounted application gets the scope of the outer one. When its answer
+        goes to the outer application, and when it ends, the values of the
+        outer one are in the scope again. Thus the middleware of the outer
+        application saves its own session.
+        """
+        outer = {key: scope[key] for key in _SCOPE_KEYS if key in scope}
         scope[MAX_AGE_SCOPE_KEY] = self.max_age
         scope[APP_SCOPE_KEY] = scope.get("app")
-        if self.idle_timeout is not None:
-            scope[IDLE_TIMEOUT_SCOPE_KEY] = self.idle_timeout
-        await super().__call__(scope, receive, send)
+        # Also without an idle timeout, because the outer application can have one.
+        scope[IDLE_TIMEOUT_SCOPE_KEY] = self.idle_timeout
+
+        async def send_to_outer(message: Message) -> None:
+            inner = {key: scope[key] for key in outer}
+            scope.update(outer)
+            await send(message)
+            # The mounted application can still use its values.
+            scope.update(inner)
+
+        try:
+            await super().__call__(scope, receive, send_to_outer)
+        finally:
+            # Also after an error, because the answer with the status 500 then
+            # does not go through `send_to_outer`.
+            scope.update(outer)
 
 
 def add_session_middleware(
