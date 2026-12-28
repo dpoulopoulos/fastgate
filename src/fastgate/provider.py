@@ -40,6 +40,8 @@ _TOKEN_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 _ENDPOINTS = ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri")
 # The endpoints that a sign-in cannot work without. The UserInfo endpoint is optional.
 _REQUIRED_ENDPOINTS = ("authorization_endpoint", "token_endpoint", "jwks_uri")
+# The hosts of a provider on this machine. Plain HTTP to them gives no warning.
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # What a call to the provider can raise. All but the first two come from an
 # answer that fastgate cannot use, for example a page that is not JSON, a URL
@@ -236,6 +238,22 @@ def _check_endpoints(metadata: dict[str, Any]) -> None:
             raise ValueError(f"The {name} in the discovery document is not a URL.")
 
 
+def _warn_about_remote_http(issuer: str) -> None:
+    """Write a warning if the issuer uses plain HTTP and is not on this machine.
+
+    This is not an error, because a provider for development can have another
+    name, for example in a container network.
+    """
+    parts = urlsplit(issuer)
+    if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
+        _logger.warning(
+            "The issuer %r uses plain HTTP, and its host is not local. A person on the "
+            "network can read the client secret, replace the signing keys, and sign in "
+            "as each user. Use an HTTPS issuer.",
+            issuer,
+        )
+
+
 def _is_url(value: object) -> bool:
     """Tell if the HTTP client can send a request to the value."""
     if not isinstance(value, str):
@@ -326,6 +344,9 @@ class Provider:
     ) -> None:
         """Register the provider with Authlib. This does no network request.
 
+        If the issuer uses plain HTTP, and its host is not `localhost`,
+        `127.0.0.1`, or `::1`, this writes a warning to the logger `fastgate`.
+
         Without a `transport`, this reads the CA certificates of the system
         one time. A new CA certificate thus needs a restart.
 
@@ -336,6 +357,7 @@ class Provider:
                 provider. fastgate does not close it. You own the transport,
                 so close it when the application stops.
         """
+        _warn_about_remote_http(config.issuer)
         self.config = config
         client_kwargs: dict[str, Any] = {
             "scope": " ".join(config.scopes),
