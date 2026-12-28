@@ -1262,6 +1262,16 @@ async def test_logout_ends_the_session(browser: httpx2.AsyncClient, sign_in: Sig
     assert (await browser.get("/me")).status_code == 401
 
 
+async def test_logout_cancels_a_sign_in_in_progress(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A callback URL from before the sign-out does not sign the user in."""
+    callback = await sign_in()
+    await browser.post("/auth/logout")
+    assert (await browser.get(callback)).status_code == 400
+    assert (await browser.get("/me")).status_code == 401
+
+
 async def test_logout_deletes_the_cookie(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
     """The browser does not keep the session cookie after sign-out."""
     await browser.get(await sign_in())
