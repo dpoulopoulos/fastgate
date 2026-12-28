@@ -103,11 +103,13 @@ Some things to know:
 
 - `User.issuer` tells you which provider signed the user in.
 - The callback of one provider refuses a sign-in that started at the other one.
-- `current_user` accepts a session only if its issuer is the issuer of a provider that has routes in
-  the application. It searches the routes of the application for them, also in routers and in
-  mounted sub-applications.
+- `current_user` accepts a session only if its issuer and its client ID are those of a provider
+  that has routes in the application. It searches the routes of the application for them, also in
+  routers and in mounted sub-applications.
 - An application that has no fastgate routes cannot do this check. This is the case for a second
-  service that only reads the cookie of the first one. It accepts a session from each issuer.
+  service that only reads the cookie of the first one. It accepts a session from each issuer and
+  each client.
+- Applications with fastgate routes that share a session on purpose must use the same client ID.
 
 ### Changes at the Provider
 
@@ -171,6 +173,11 @@ Some things to know about the session:
   sign-in route, or a route of yours that writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
+- Each application and each environment, for example staging and production, needs its own
+  `secret_key`. Do not copy the key with the other settings.
+- Earlier versions of fastgate did not save the client ID in the session. When you update, all the
+  users are signed out one time. A second service that only reads the cookie does not check the
+  client ID, so it continues to accept the sessions.
 
 ### Cookie Names
 
@@ -296,8 +303,8 @@ Some things to know about the shared session:
 - Sign-in and sign-out remove all your values from the session. Thus a value of a visitor does not
   pass to the user who signs in, and no value stays after sign-out.
 - The end of the session of a user also removes all your values. The session ends after `max_age`,
-  after the `idle_timeout`, and when you change the provider. fastgate removes the values at the
-  next request of that browser, before your route runs.
+  after the `idle_timeout`, and when you change the provider or the client ID. fastgate removes the
+  values at the next request of that browser, before your route runs.
 - The values of a visitor who did not sign in stay until the cookie ends.
 - A route that writes to the session sends the full session cookie again, with the content from
   the start of the request. If such a route is slow, its answer can replace a change that another
