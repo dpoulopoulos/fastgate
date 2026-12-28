@@ -59,6 +59,12 @@ For the session, fastgate:
 
 The session lives in a signed cookie. This is simple, and it needs no database. It also has limits:
 
+- **`SameSite=Lax` does not protect from a different subdomain.** A form on `evil.example.com` can
+  send a `POST` to `app.example.com` with the session cookie, and can sign the user out. For each
+  route that changes something and does not require a JSON body, add
+  [a check of the request](usage.md#forms-on-a-different-subdomain).
+- **A `GET` route must not change anything.** A browser sends the cookie when a user follows a link
+  to your application, from each site.
 - **The server cannot end one session.** A stolen cookie works until it expires. To sign out all the
   users immediately, change the secret key.
 - **The cookie is signed, not encrypted.** The user can read it. For this reason, fastgate stores
