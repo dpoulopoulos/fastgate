@@ -9,9 +9,16 @@ import httpx2
 import pytest
 from conftest import Clock, FakeIdP
 from fastapi import Depends, FastAPI
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fastgate import Provider, User, add_session_middleware, create_router, current_user
+from fastgate import (
+    Provider,
+    ProviderConfig,
+    User,
+    add_session_middleware,
+    create_router,
+    current_user,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -171,6 +178,68 @@ async def test_activity_cookie_has_safe_attributes(
     assert "samesite=lax" in cookie
     assert "path=/" in cookie
     assert f"max-age={IDLE_TIMEOUT}" in cookie
+
+
+async def test_sign_in_works_on_plain_http_without_the_secure_flag(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """With `https_only=False`, a local application on plain HTTP can sign the user in."""
+    config = make_config(redirect_uri="http://localhost:8000/auth/callback")
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    app = FastAPI()
+    add_session_middleware(
+        app,
+        secret_key="test-secret-key-with-more-than-32-characters",
+        idle_timeout=IDLE_TIMEOUT,
+        https_only=False,
+    )
+    app.include_router(create_router(provider), prefix="/auth")
+
+    @app.get("/me")
+    async def me(user: Annotated[User, Depends(current_user)]) -> User:
+        return user
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://localhost:8000"
+    ) as client:
+        response = await client.get("/auth/login")
+        callback = await client.get(idp.authorize(response.headers["location"]))
+        cookies = [cookie.lower() for cookie in callback.headers.get_list("set-cookie")]
+        assert len(cookies) == 2
+        assert not any("secure" in cookie for cookie in cookies)
+        assert (await client.get("/me")).status_code == 200
+
+
+async def test_sign_in_works_when_a_middleware_copies_the_scope(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """The time of the sign-in reaches fastgate also from a copy of the ASGI scope."""
+
+    class CopyScope:
+        def __init__(self, app: ASGIApp) -> None:
+            self.app = app
+
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            await self.app(dict(scope), receive, send)
+
+    app = FastAPI()
+    # A middleware that the application adds first runs inside the later ones.
+    app.add_middleware(CopyScope)
+    add_session_middleware(
+        app, secret_key="test-secret-key-with-more-than-32-characters", idle_timeout=IDLE_TIMEOUT
+    )
+    app.include_router(create_router(provider), prefix="/auth")
+
+    @app.get("/me")
+    async def me(user: Annotated[User, Depends(current_user)]) -> User:
+        return user
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="https://app.example.com"
+    ) as client:
+        response = await client.get("/auth/login")
+        await client.get(idp.authorize(response.headers["location"]))
+        assert (await client.get("/me")).status_code == 200
 
 
 async def test_activity_cookie_holds_no_user(browser: httpx2.AsyncClient, sign_in: SignIn) -> None:
