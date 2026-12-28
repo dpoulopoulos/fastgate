@@ -178,13 +178,26 @@ Here are some error codes that you can see from the callback route:
 | Error code | Meaning |
 | --- | --- |
 | `access_denied` | The user cancelled the sign-in at the provider. |
-| `mismatching_state` | The callback does not belong to a sign-in that this browser started. |
+| `mismatching_state` | The callback does not belong to a sign-in that this browser started. See the usual causes below. |
 | `invalid_grant` | The provider did not accept the code. |
 | `bad_signature` | The ID token was not signed by the provider. |
 | `invalid_claim` | A claim is wrong, for example the issuer, the audience, or a claim that is not text. The description names the claim, unless the provider sent this error code. Then it is the text of the provider. |
 | `expired_token` | The ID token is too old. |
 | `missing_id_token` | The provider did not return an ID token. |
 | `invalid_userinfo` | The UserInfo response is for a different user than the ID token. |
+
+The usual causes of `mismatching_state` are:
+
+- The sign-in started at a different host than the redirect URI, for example at `127.0.0.1` when the
+  redirect URI is at `localhost`, or at `www.example.com` when it is at `example.com`. A browser
+  sends a cookie only to the host that set it.
+- The application uses plain HTTP with `https_only=True`, the default. A browser does not send a
+  `Secure` cookie with plain HTTP.
+- The user needed more than 10 minutes at the provider.
+- The browser opened the same callback URL again, for example with a reload.
+
+If the browser sent no values of a sign-in in progress, the `error_description` says so and names the
+first two causes. A forged callback can get this text too.
 
 The two routes can answer with these error codes. The status is `502`:
 
