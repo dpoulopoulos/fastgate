@@ -267,6 +267,21 @@ async def test_saved_user_keeps_email_verified(request_with_session: Any) -> Non
     assert loaded.email_verified is False
 
 
+async def test_saved_user_with_half_of_an_emoji_can_be_returned(request_with_session: Any) -> None:
+    """A session from before the update can hold a text that UTF-8 cannot."""
+    request_with_session.session["_fastgate_user"] = {
+        "id": "user-1",
+        "issuer": "https://idp.example.com",
+        "email": "ada\ud83d@example.com",
+        "name": "Ada \ud83d",
+        "exp": 4_000_000_000,
+    }
+    user = await load_user(request_with_session)
+    assert user is not None
+    assert user.email is None
+    assert user.name == "Ada \ufffd"
+
+
 async def test_session_without_an_issuer_gives_no_user(request_with_session: Any) -> None:
     """A session from before the issuer was saved cannot say which provider signed the user in."""
     request_with_session.session["_fastgate_user"] = {

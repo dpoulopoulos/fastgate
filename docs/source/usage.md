@@ -123,6 +123,11 @@ type in an address that the user does not own. Then a check such as
 `user.email.endswith("@example.com")` lets the wrong person in. Treat `None` the same as `False`.
 ```
 
+A provider can send half of a character, for example half of an emoji in a name that it cut too
+short. Such a text cannot be in a response, so fastgate changes it. In `name`, the half becomes the
+replacement character `�`. An `email` with a half becomes `None`, because a changed address is
+another address.
+
 Some providers send `email_verified` as the text `"true"` or `"false"`. fastgate reads both forms.
 If the email comes from the UserInfo endpoint, `email_verified` comes from there too.
 
