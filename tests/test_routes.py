@@ -516,6 +516,23 @@ async def test_callback_with_half_of_an_emoji_in_the_token_header_is_rejected(
     assert "\ufffd" in response.json()["detail"]["error_description"]
 
 
+@pytest.mark.parametrize("field", ["expires_in", "expires_at"])
+async def test_callback_with_an_infinite_token_lifetime_is_a_bad_gateway(
+    field: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A lifetime that is not a finite number is not a server error of the application."""
+    body = f'{{"access_token": "access-token-1", "token_type": "Bearer", "{field}": 1e999}}'
+    idp.responses[idp.token_url] = httpx2.Response(200, content=body.encode())
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+
 async def test_callback_with_a_bad_signature_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
