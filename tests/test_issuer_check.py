@@ -8,7 +8,7 @@ import pytest
 from conftest import ISSUER, SECRET_KEY, FakeIdP, SignIn, add_me_route, make_app, open_browser
 from fastapi import APIRouter, FastAPI, HTTPException
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.requests import HTTPConnection
+from starlette.requests import HTTPConnection, Request
 from starlette.routing import BaseRoute, Match
 from starlette.types import Receive, Scope, Send
 
@@ -58,10 +58,71 @@ async def test_session_of_an_old_issuer_is_refused(
     """After a change of the provider, the users of the old provider are signed out."""
     await browser.get(await sign_in())
     app = new_app()
-    provider = Provider(make_config(issuer=OTHER_ISSUER, client_id="other-client"))
+    provider = Provider(make_config(issuer=OTHER_ISSUER))
     app.include_router(create_router(provider), prefix="/auth")
     add_me_route(app)
     assert await status_of_me(app, browser) == 401
+
+
+async def test_session_of_another_client_of_the_same_issuer_is_refused(
+    browser: httpx2.AsyncClient, sign_in: SignIn, make_config: MakeConfig
+) -> None:
+    """Two applications with one secret key and one provider do not share their sessions."""
+    await browser.get(await sign_in())
+    app = new_app()
+    provider = Provider(make_config(client_id="other-client"))
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+    assert await status_of_me(app, browser) == 401
+
+
+async def test_session_of_each_configured_client_is_accepted(
+    browser: httpx2.AsyncClient, sign_in: SignIn, make_config: MakeConfig
+) -> None:
+    """With two clients of one provider, a user of each one stays signed in."""
+    await browser.get(await sign_in())
+    app = new_app()
+    for prefix, client_id in (("/other", "other-client"), ("/auth", "my-client")):
+        provider = Provider(make_config(client_id=client_id))
+        app.include_router(create_router(provider), prefix=prefix)
+    add_me_route(app)
+    assert await status_of_me(app, browser) == 200
+
+
+async def test_issuer_and_client_must_be_of_the_same_provider(
+    browser: httpx2.AsyncClient, sign_in: SignIn, make_config: MakeConfig
+) -> None:
+    """The issuer of one provider and the client ID of another one are not sufficient."""
+    await browser.get(await sign_in())
+    app = new_app()
+    for prefix, issuer, client_id in (
+        ("/one", ISSUER, "other-client"),
+        ("/two", OTHER_ISSUER, "my-client"),
+    ):
+        provider = Provider(make_config(issuer=issuer, client_id=client_id))
+        app.include_router(create_router(provider), prefix=prefix)
+    add_me_route(app)
+    assert await status_of_me(app, browser) == 401
+
+
+@pytest.mark.parametrize(("has_routes", "status"), [(True, 401), (False, 200)])
+async def test_session_without_a_client_id_needs_an_application_without_routes(
+    has_routes: bool, status: int, provider: Provider
+) -> None:
+    """A session from an earlier version of fastgate does not have the client ID."""
+    app = new_app()
+    if has_routes:
+        app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+
+    @app.get("/old-sign-in")
+    async def old_sign_in(request: Request) -> None:
+        user = User(id="user-1", issuer=ISSUER)
+        request.session["_fastgate_user"] = {**user.model_dump(), "exp": 2**32}
+
+    async with open_browser(app) as c:
+        await c.get("/old-sign-in")
+        assert (await c.get("/me")).status_code == status
 
 
 async def test_session_of_each_configured_issuer_is_accepted(
@@ -237,7 +298,7 @@ async def test_each_application_of_a_request_has_its_own_providers(
     for app, issuer in ((with_issuer, ISSUER), (with_other_issuer, OTHER_ISSUER)):
         app.include_router(create_router(Provider(make_config(issuer=issuer))))
     user = User(id="user-1", issuer=ISSUER)
-    session = {"_fastgate_user": {**user.model_dump(), "exp": 2**32}}
+    session = {"_fastgate_user": {**user.model_dump(), "exp": 2**32, "aud": "my-client"}}
     scope = {"type": "http", "session": session, "app": with_issuer}
     assert await current_user(HTTPConnection(scope)) == user
     scope["app"] = with_other_issuer
