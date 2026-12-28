@@ -119,6 +119,8 @@ class _SessionKeeper:
             if message["type"] == "http.response.start":
                 message.setdefault("headers", [])  # ASGI does not require the key.
                 headers = MutableHeaders(scope=message)
+                if started_with in activity:  # The request is activity until it ends.
+                    activity[started_with] = int(time.time())
                 live = live_session_id(scope)
                 if live is not None:
                     headers.append("Set-Cookie", cookie.header(live))
