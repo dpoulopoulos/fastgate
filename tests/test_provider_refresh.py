@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 import anyio
 import httpx2
@@ -15,14 +15,13 @@ from conftest import (
     SIGNING_KEY,
     Clock,
     FakeIdP,
+    SignIn,
 )
 from joserfc.jwk import RSAKey
 
 from fastgate import Provider
 
 pytestmark = pytest.mark.anyio
-
-SignIn = Callable[[], Awaitable[str]]
 
 DAY = 24 * 60 * 60
 

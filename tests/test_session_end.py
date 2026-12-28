@@ -1,11 +1,11 @@
 """Tests for the session values of the application after the session of the user ends."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Annotated, Any
 
 import httpx2
 import pytest
-from conftest import Clock, FakeIdP
+from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
 from fastapi import Depends, FastAPI, Request
 
 from fastgate import (
@@ -19,12 +19,10 @@ from fastgate import (
 
 pytestmark = pytest.mark.anyio
 
-SignIn = Callable[[], Awaitable[str]]
 ReadSession = Callable[[httpx2.Response], dict[str, Any]]
 
 MAX_AGE = 3600
 IDLE_TIMEOUT = 900
-SECRET_KEY = "test-secret-key-with-more-than-32-characters"
 
 
 def make_app(provider: Provider, **session_options: int) -> FastAPI:

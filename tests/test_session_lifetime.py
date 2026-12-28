@@ -1,18 +1,16 @@
 """Tests for the end of the session, with a clock that the tests control."""
 
-from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import Clock
+from conftest import SECRET_KEY, Clock, SignIn
 from fastapi import Depends, FastAPI, Request
 
 from fastgate import Provider, User, add_session_middleware, create_router, current_user
 
 pytestmark = pytest.mark.anyio
 
-SignIn = Callable[[], Awaitable[str]]
 
 MAX_AGE = 900
 EIGHT_HOURS = 8 * 60 * 60
@@ -28,9 +26,7 @@ def max_age() -> int:
 def app(provider: Provider, max_age: int) -> FastAPI:
     """Return an application with a protected route, and a route that writes to the session."""
     app = FastAPI()
-    add_session_middleware(
-        app, secret_key="test-secret-key-with-more-than-32-characters", max_age=max_age
-    )
+    add_session_middleware(app, secret_key=SECRET_KEY, max_age=max_age)
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/me")

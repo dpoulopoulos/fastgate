@@ -6,14 +6,13 @@ from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import Clock, FakeIdP
+from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
 from fastapi import Depends, FastAPI, Request
 
 from fastgate import Provider, User, add_session_middleware, create_router, current_user
 
 pytestmark = pytest.mark.anyio
 
-SignIn = Callable[[], Awaitable[str]]
 LateAnswer = Callable[[], Awaitable[None]]
 StartSlowRequest = Callable[[], Awaitable[LateAnswer]]
 
@@ -59,12 +58,7 @@ def app(
 ) -> FastAPI:
     """Return an application with a slow route that does not use the session."""
     app = FastAPI()
-    add_session_middleware(
-        app,
-        secret_key="test-secret-key-with-more-than-32-characters",
-        max_age=max_age,
-        idle_timeout=idle_timeout,
-    )
+    add_session_middleware(app, secret_key=SECRET_KEY, max_age=max_age, idle_timeout=idle_timeout)
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/me")

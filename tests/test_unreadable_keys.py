@@ -1,19 +1,16 @@
 """Tests for a key set that has a key that fastgate cannot read."""
 
 import logging
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx2
 import pytest
-from conftest import ROTATED_KEY, SIGNING_KEY, FakeIdP
+from conftest import ROTATED_KEY, SIGNING_KEY, FakeIdP, SignIn
 from joserfc.jwk import ECKey
 
 from fastgate import Provider
 
 pytestmark = pytest.mark.anyio
-
-SignIn = Callable[[], Awaitable[str]]
 
 GOOD_KEY = SIGNING_KEY.as_dict(private=False)
 # A second key that is valid. Each case below damages it in one way.

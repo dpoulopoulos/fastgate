@@ -28,6 +28,9 @@ from fastgate import (
 )
 
 ISSUER = "https://idp.example.com"
+SECRET_KEY = "test-secret-key-with-more-than-32-characters"
+# The type of the `sign_in` fixture.
+SignIn = Callable[[], Awaitable[str]]
 
 
 def _new_signing_key(kid: str | None) -> RSAKey:
@@ -310,7 +313,7 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
 def app(provider: Provider) -> FastAPI:
     """Return an application with the fastgate routes, a home page, and a protected route."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/")
@@ -373,7 +376,7 @@ def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
 
 
 @pytest.fixture
-def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> Callable[[], Awaitable[str]]:
+def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient) -> SignIn:
     """Return a function that starts a sign-in and returns the callback URL.
 
     The function calls the sign-in route, then signs the user in at the fake provider.
@@ -423,7 +426,7 @@ def example_app(idp: FakeIdP, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     monkeypatch.setenv("FASTGATE_CLIENT_ID", "my-client")
     monkeypatch.setenv("FASTGATE_CLIENT_SECRET", "my-secret")
     monkeypatch.setenv("FASTGATE_REDIRECT_URI", "https://app.example.com/auth/callback")
-    monkeypatch.setenv("SESSION_SECRET", "test-secret-key-with-more-than-32-characters")
+    monkeypatch.setenv("SESSION_SECRET", SECRET_KEY)
     monkeypatch.delenv("SESSION_HTTPS_ONLY", raising=False)
     path = Path(__file__).parent.parent / "examples" / "app.py"
     spec = importlib.util.spec_from_file_location("example_app", path)

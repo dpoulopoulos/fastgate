@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from typing import Annotated
 
 import pytest
-from conftest import Clock, FakeIdP
+from conftest import SECRET_KEY, Clock, FakeIdP
 from fastapi import APIRouter, Depends, FastAPI, WebSocket
 from starlette.testclient import TestClient, WebSocketDenialResponse
 
@@ -25,9 +25,7 @@ def make_client(provider: Provider) -> Iterator[Callable[..., TestClient]]:
 
     def _make_client(**session_options: int) -> TestClient:
         app = FastAPI()
-        add_session_middleware(
-            app, secret_key="test-secret-key-with-more-than-32-characters", **session_options
-        )
+        add_session_middleware(app, secret_key=SECRET_KEY, **session_options)
         app.include_router(create_router(provider), prefix="/auth")
 
         @app.websocket("/ws")

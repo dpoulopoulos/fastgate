@@ -2,14 +2,12 @@
 
 import base64
 import json
-from collections.abc import Awaitable, Callable
 
 import httpx2
 import pytest
+from conftest import SignIn
 
 pytestmark = pytest.mark.anyio
-
-SignIn = Callable[[], Awaitable[str]]
 
 
 async def test_protected_route_returns_the_user_after_sign_in(

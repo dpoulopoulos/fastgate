@@ -8,7 +8,7 @@ import httpcore2
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
-from conftest import FakeIdP
+from conftest import SECRET_KEY, FakeIdP
 from fastapi import FastAPI
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -340,7 +340,7 @@ async def test_two_sign_ins_can_share_one_transport(
     """A second user who opens the sign-in route does not break the sign-in of the first."""
     provider = Provider(make_config(), transport=ClosableTransport(idp))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
 
     def browser() -> httpx2.AsyncClient:
@@ -362,7 +362,7 @@ async def test_login_makes_no_new_tls_context(
     # Put the metadata in the cache, so that the sign-in route sends no request.
     provider.client._update_server_metadata(dict(idp.metadata))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
     made: list[ssl.SSLContext] = []
     make_context = httpcore2.default_ssl_context

@@ -2,12 +2,12 @@
 
 import base64
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import Clock, FakeIdP
+from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
 from fastapi import Depends, FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -22,7 +22,6 @@ from fastgate import (
 
 pytestmark = pytest.mark.anyio
 
-SignIn = Callable[[], Awaitable[str]]
 
 IDLE_TIMEOUT = 900
 MAX_AGE = 3600
@@ -34,7 +33,7 @@ def app(provider: Provider) -> FastAPI:
     app = FastAPI()
     add_session_middleware(
         app,
-        secret_key="test-secret-key-with-more-than-32-characters",
+        secret_key=SECRET_KEY,
         max_age=MAX_AGE,
         idle_timeout=IDLE_TIMEOUT,
     )
@@ -189,7 +188,7 @@ async def test_sign_in_works_on_plain_http_without_the_secure_flag(
     app = FastAPI()
     add_session_middleware(
         app,
-        secret_key="test-secret-key-with-more-than-32-characters",
+        secret_key=SECRET_KEY,
         idle_timeout=IDLE_TIMEOUT,
         https_only=False,
     )
@@ -225,9 +224,7 @@ async def test_sign_in_works_when_a_middleware_copies_the_scope(
     app = FastAPI()
     # A middleware that the application adds first runs inside the later ones.
     app.add_middleware(CopyScope)
-    add_session_middleware(
-        app, secret_key="test-secret-key-with-more-than-32-characters", idle_timeout=IDLE_TIMEOUT
-    )
+    add_session_middleware(app, secret_key=SECRET_KEY, idle_timeout=IDLE_TIMEOUT)
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/me")
