@@ -253,7 +253,8 @@ The usual causes of `mismatching_state` are:
 - The browser opened the same callback URL again, for example with a reload.
 
 If the browser sent no values of a sign-in in progress, the `error_description` says so and names the
-first two causes. A forged callback can get this text too.
+first two causes. A browser deletes the values after 10 minutes, so the third cause can give this
+text too, and also a forged callback.
 
 The two routes can answer with these error codes. The status is `502`:
 
