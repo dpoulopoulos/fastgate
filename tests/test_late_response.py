@@ -172,3 +172,36 @@ async def test_late_answer_does_not_move_the_last_activity_back(
     await late_answer()
     clock.advance(IDLE_TIMEOUT - 1)
     assert (await browser.get("/me")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("start", "duration", "visits"),
+    [(600, 400, []), (895, 10, []), (600, 400, [700, 950])],
+    ids=["long request", "start before the idle timeout", "other requests in the meantime"],
+)
+async def test_slow_request_is_activity_until_it_ends(
+    start: int,
+    duration: int,
+    visits: list[int],
+    clock: Clock,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_request: StartSlowRequest,
+) -> None:
+    """A user stays signed in after the answer of a request that ran past the idle timeout.
+
+    The times are in seconds after the sign-in. The clock is the first fixture,
+    so that the sign-in already uses it.
+    """
+    signed_in_at = clock.now
+    await browser.get(await sign_in())
+    await browser.post("/cart")
+    clock.advance(start)
+    late_answer = await start_slow_request()
+    for visit in visits:
+        clock.advance(signed_in_at + visit - clock.now)
+        assert (await browser.get("/me")).status_code == 200
+    clock.advance(signed_in_at + start + duration - clock.now)
+    await late_answer()
+    assert (await browser.get("/me")).status_code == 200
+    assert (await browser.get("/cart")).json() == {"cart": "book"}
