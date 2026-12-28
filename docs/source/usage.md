@@ -181,7 +181,7 @@ Here are some error codes that you can see from the callback route:
 | `mismatching_state` | The callback does not belong to a sign-in that this browser started. |
 | `invalid_grant` | The provider did not accept the code. |
 | `bad_signature` | The ID token was not signed by the provider. |
-| `invalid_claim` | A value in the ID token is wrong, for example the issuer, the audience, or a claim that is not text. |
+| `invalid_claim` | A claim is wrong, for example the issuer, the audience, or a claim that is not text. The description names the claim, unless the provider sent this error code. Then it is the text of the provider. |
 | `expired_token` | The ID token is too old. |
 | `missing_id_token` | The provider did not return an ID token. |
 | `invalid_userinfo` | The UserInfo response is for a different user than the ID token. |

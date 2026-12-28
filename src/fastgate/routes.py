@@ -19,6 +19,9 @@ _logger = logging.getLogger("fastgate")
 # The claim of the user that each scope gives. See OpenID Connect Core, section 5.4.
 _SCOPE_CLAIMS = {"email": "email", "profile": "name"}
 
+# The fields of `User` that do not have the name of their claim.
+_FIELD_CLAIMS = {"id": "sub", "issuer": "iss"}
+
 
 def create_router(
     provider: Provider, *, after_login: str = "/", after_logout: str = "/"
@@ -89,7 +92,7 @@ def create_router(
         try:
             user = User.from_claims(claims)
         except ValidationError as error:
-            description = "A claim in the ID token has the wrong type or is empty."
+            description = _wrong_claims(error)
             raise _rejected(400, "invalid_claim", description) from error
         await save_user(request, user)
         return RedirectResponse(after_login, status_code=303)
@@ -139,6 +142,17 @@ async def _with_userinfo_claims(provider: Provider, token: Mapping[str, Any]) ->
     if "email" in missing and userinfo.get("email") is not None:
         claims["email_verified"] = userinfo.get("email_verified")
     return claims
+
+
+def _wrong_claims(error: ValidationError) -> str:
+    """Return the text that names the claims that `User` refused.
+
+    The text has no value of a claim, because the values are personal data.
+    The claims come from the ID token or from the UserInfo endpoint.
+    """
+    fields = (str(line["loc"][0]) for line in error.errors())
+    names = sorted(_FIELD_CLAIMS.get(field, field) for field in fields)
+    return f"Claims with the wrong type or an empty value: {', '.join(names)}."
 
 
 def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException:
