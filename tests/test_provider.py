@@ -208,6 +208,45 @@ async def test_jwks_uri_with_an_uppercase_https_scheme_is_accepted(
     assert await provider.signing_keys() == idp.jwks
 
 
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "http://idp.example.com/realms/prod",
+        "HTTP://idp.example.com",
+        "http://keycloak:8080",
+        "http://localhost.example.com",
+        "http://localhost@idp.example.com",
+    ],
+)
+def test_remote_http_issuer_gives_a_warning(
+    make_config: Callable[..., ProviderConfig], caplog: pytest.LogCaptureFixture, issuer: str
+) -> None:
+    """The client secret and the signing keys of this provider are not protected."""
+    Provider(make_config(issuer=issuer))
+    [record] = caplog.records
+    assert record.name == "fastgate"
+    assert record.levelname == "WARNING"
+    assert issuer in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "https://idp.example.com",
+        "http://localhost:8080",
+        "http://LOCALHOST/realms/dev",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ],
+)
+def test_local_or_https_issuer_gives_no_warning(
+    make_config: Callable[..., ProviderConfig], caplog: pytest.LogCaptureFixture, issuer: str
+) -> None:
+    """A local provider for development can use plain HTTP."""
+    Provider(make_config(issuer=issuer))
+    assert caplog.records == []
+
+
 def test_sign_in_state_lives_for_ten_minutes(provider: Provider) -> None:
     """The `state`, `nonce`, and PKCE verifier expire soon after the redirect."""
     assert provider.client.framework.expires_in == 600
