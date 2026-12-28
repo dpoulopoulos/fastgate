@@ -1,7 +1,8 @@
-"""Tests for the code that the README and the quick start show.
+"""Tests for the code that the README and the pages of the documentation show.
 
-A new user runs this code first. The tests take it from the two pages and run
-it, so that a page cannot show code that does not work.
+A new user runs the code of the README and the quick start first. The tests take
+the code from the pages and run it, so that a page cannot show code that does not
+work.
 """
 
 import ast
@@ -14,20 +15,23 @@ from typing import Any
 
 import httpx2
 import pytest
-from conftest import ISSUER, FakeIdP
+from conftest import ISSUER, FakeIdP, make_app
 from fastapi import FastAPI
+
+from fastgate import Provider
 
 pytestmark = pytest.mark.anyio
 
 ROOT = Path(__file__).parent.parent
 PAGES = {"README": ROOT / "README.md", "quick start": ROOT / "docs" / "source" / "quickstart.md"}
+USAGE = ROOT / "docs" / "source" / "usage.md"
 # A fenced code block, also one that a list item indents.
 CODE_BLOCK = re.compile(r"^( *)```(\w+)\n(.*?)^\1```$", re.DOTALL | re.MULTILINE)
 
 
 def code_blocks(page: str, language: str) -> list[str]:
     """Return the code blocks of a page in one language, without the indentation of the page."""
-    text = PAGES[page].read_text()
+    text = (PAGES | {"usage": USAGE})[page].read_text()
     return [textwrap.dedent(code) for _, lang, code in CODE_BLOCK.findall(text) if lang == language]
 
 
@@ -114,3 +118,39 @@ def test_the_two_pages_show_the_same_code() -> None:
     """The README and the quick start differ only in their comments."""
     readme, quick_start = (ast.dump(ast.parse(application_code(page))) for page in PAGES)
     assert readme == quick_start
+
+
+@pytest.fixture
+async def same_origin_browser(
+    idp: FakeIdP, provider: Provider
+) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return a signed-in browser, at an application with the `same_origin` example."""
+    (code,) = [block for block in code_blocks("usage", "python") if "def same_origin" in block]
+    app = make_app(provider)
+    exec(compile(code, "<usage>", "exec"), {"app": app})  # noqa: S102
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)},
+        base_url="https://app.example.com",
+    ) as client:
+        await client.get("/auth/login", follow_redirects=True)
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"sec-fetch-site": "cross-site"}, 403),
+        ({"sec-fetch-site": "same-site"}, 403),
+        ({"sec-fetch-site": "same-origin"}, 200),
+        ({"sec-fetch-site": "none"}, 200),
+        ({}, 200),
+    ],
+    ids=["other site", "different subdomain", "same origin", "user action", "no header"],
+)
+async def test_same_origin_example_of_the_usage_page(
+    same_origin_browser: httpx2.AsyncClient, headers: dict[str, str], status: int
+) -> None:
+    """The example refuses a form of a different origin, and accepts the other requests."""
+    response = await same_origin_browser.post("/subscription/cancel", data={}, headers=headers)
+    assert response.status_code == status

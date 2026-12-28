@@ -61,6 +61,53 @@ async def reports() -> list[str]:
 app.include_router(private)
 ```
 
+### Forms on a Different Subdomain
+
+The session cookie is `SameSite=Lax`. Thus a browser does not send it with a form on a different
+site. It does not protect from a different subdomain: for a browser, `evil.example.com` and
+`app.example.com` are the same site. A person who controls a subdomain can put a form there that
+sends a `POST` to your application, without a click. The browser sends the cookie, and
+`current_user` accepts the request as the signed-in user. CORS does not stop a form.
+
+This applies to a route that reads a form, or that needs no body. A form cannot send JSON, so it
+cannot use a route that requires a JSON body. Add a check to each route that changes something and
+does not require a JSON body:
+
+```python
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request
+
+from fastgate import User, current_user
+
+
+async def same_origin(request: Request) -> None:
+    """Refuse a request that a page of a different origin sent."""
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        raise HTTPException(status_code=403, detail="The request came from a different origin")
+
+
+@app.post("/subscription/cancel", dependencies=[Depends(same_origin)])
+async def cancel_subscription(user: Annotated[User, Depends(current_user)]) -> dict[str, str]:
+    return {"cancelled_for": user.id}
+```
+
+A browser sets the
+[`Sec-Fetch-Site`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)
+header, and a page cannot change it. The check does not use the `Origin` header, because a browser
+can send `Origin: null` with a form of your own application, for example with
+`Referrer-Policy: no-referrer`.
+
+The check accepts a request without the header, because a client that is not a browser does not send
+it. An old browser does not send it, and no browser sends it with plain HTTP, except to
+`localhost`. The check does not protect those requests, so use HTTPS.
+
+The check also refuses a front end on a different subdomain, for example `ui.example.com` for an
+application at `api.example.com`. Do not add it to a route that such a front end uses.
+
+A `GET` route must not change anything. A browser sends the cookie when a user follows a link to your
+application, from each site.
+
 ### WebSocket Routes
 
 `current_user` also protects a WebSocket route. Use it in the same two ways:
