@@ -122,7 +122,7 @@ add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 | `secret_key` | (required) | The key that signs the cookie. It must have 32 or more characters. Keep it secret. |
 | `max_age` | `28800` (8 hours) | The lifetime of the session, in whole seconds, from the sign-in. No later request makes it longer. |
 | `idle_timeout` | `None` (no idle timeout) | The longest time between two requests of a signed-in user, in whole seconds. After that time with no request, the user is signed out. |
-| `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. |
+| `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. It also sets the [names of the cookies](#cookie-names). |
 
 `max_age` and `idle_timeout` are whole numbers of seconds (`int`), larger than zero. For another
 value, `add_session_middleware` raises an error: a `TypeError` for a value that is not an `int`, for
@@ -141,13 +141,32 @@ add_session_middleware(
 
 Some things to know about the session:
 
-- The cookie has the name `fastgate_session`.
+- The cookie has the name `__Host-fastgate_session`. See [Cookie Names](#cookie-names).
 - The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`.
 - A session ends `max_age` seconds after the sign-in. fastgate saves this time in the session at
   sign-in. A request that sends the cookie again does not move it, for example a new visit to the
   sign-in route, or a route of yours that writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
+
+### Cookie Names
+
+The names of the cookies of fastgate depend on `https_only`:
+
+| Cookie | `https_only=True` (default) | `https_only=False` |
+| --- | --- | --- |
+| Session | `__Host-fastgate_session` | `fastgate_session` |
+| Time of the last request, only with an `idle_timeout` | `__Host-fastgate_activity_` and the ID of the session | `fastgate_activity_` and the ID of the session |
+
+A browser accepts a cookie with the [`__Host-`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#cookie_prefixes)
+prefix only if it is `Secure`, has `Path=/`, and has no `Domain`. Thus a page on a different
+subdomain cannot set it for your application, and cannot replace the session of a user. Without the
+`Secure` flag, a browser refuses the prefix, so the names have none.
+
+Earlier versions of fastgate used the names with no prefix also with HTTPS. When you update, all the
+users are signed out one time. If something else reads or names the cookie, for example a second
+service, a proxy, or a test, change it to the new name. A second service that uses fastgate must
+update at the same time, with the same `https_only` value.
 
 ### Idle Timeout
 
@@ -166,8 +185,8 @@ Some things to know about the idle timeout:
 
 - Each request of a signed-in user is activity, also a request to a route without `current_user`.
   A page that calls your application in the background thus keeps the user signed in.
-- fastgate keeps the time of the last request in a second cookie. Its name is `fastgate_activity_`
-  and the ID of the session. It is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`, and it holds
+- fastgate keeps the time of the last request in a second cookie. Its name is
+  `__Host-fastgate_activity_` and the ID of the session (see [Cookie Names](#cookie-names)). It is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`, and it holds
   only the ID and the time. Each answer to a signed-in user has a `Set-Cookie` header for it.
 - The session cookie does not go back with each answer. Thus an answer that arrives late, for
   example from a slow report, cannot put an old session back after a sign-out.
@@ -242,7 +261,7 @@ fastgate cannot find these two cases, so you must prevent them:
 
 - A `SessionMiddleware` that you add after the call to `add_session_middleware`.
 - A mounted sub-application with its own `SessionMiddleware`, for example an admin panel. When it
-  writes to its session, it replaces the content of the `fastgate_session` cookie, and the user is
+  writes to its session, it replaces the content of the `__Host-fastgate_session` cookie, and the user is
   signed out.
 
 ```{warning}
