@@ -229,6 +229,10 @@ Some things to know about the idle timeout:
 - fastgate keeps the time of the last request in a second cookie. Its name is
   `__Host-fastgate_activity_` and the ID of the session (see [Cookie Names](#cookie-names)). It is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`, and it holds
   only the ID and the time. Each answer to a signed-in user has a `Set-Cookie` header for it.
+- Each answer with that header also has `Vary: Cookie`, also for a public page or a static file.
+  Thus a shared cache does not give the cookie of one user to other visitors. An answer to a visitor
+  with no session does not get the header, and a cache can still share it. A cache that ignores
+  `Vary` is not safe here: set it to keep no answer that has a `Set-Cookie` header.
 - The session cookie does not go back with each answer. Thus an answer that arrives late, for
   example from a slow report, cannot put an old session back after a sign-out.
 - A session is live only with the two cookies. Each sign-in makes a new ID, so the time of one
