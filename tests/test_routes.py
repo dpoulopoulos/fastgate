@@ -587,6 +587,16 @@ async def test_callback_with_a_bad_claim_is_rejected(
     assert error_of(response) == error
 
 
+async def test_callback_with_a_token_for_another_authorized_party_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """An ID token with two audiences that was made for the other client is rejected."""
+    idp.claims.update(aud=["my-client", "another-client"], azp="another-client")
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "invalid_claim"
+
+
 @pytest.mark.parametrize("secret", ["a+b", "a%41b", "s\u00e9cret"])
 async def test_sign_in_with_special_characters_in_the_client_secret(
     secret: str, idp: FakeIdP, make_config: Callable[..., ProviderConfig]
