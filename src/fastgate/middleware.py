@@ -1,5 +1,6 @@
 """The session cookie of fastgate."""
 
+import logging
 import re
 import time
 from typing import Any, Literal
@@ -25,6 +26,11 @@ from fastgate._session import (
 )
 from fastgate.provider import _SIGN_IN_STATE_LIFETIME
 
+_logger = logging.getLogger("fastgate")
+
+# The most bytes that a browser accepts for the name and the value of a cookie.
+# It ignores a larger cookie. The `=` between the two does not count.
+_MAX_COOKIE_SIZE = 4096
 # The characters that the name of a cookie can have: a `token` of RFC 9110.
 _COOKIE_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 # With the `Secure` flag, the names of the cookies start with this prefix.
@@ -302,6 +308,8 @@ class _SessionMiddleware(SessionMiddleware):
         async def send_to_outer(message: Message) -> None:
             inner = {key: scope[key] for key in outer}
             scope.update(outer)
+            if message["type"] == "http.response.start":
+                self._warn_about_size(message)
             await send(message)
             # The mounted application can still use its values.
             scope.update(inner)
@@ -312,6 +320,25 @@ class _SessionMiddleware(SessionMiddleware):
             # Also after an error, because the answer with the status 500 then
             # does not go through `send_to_outer`.
             scope.update(outer)
+
+    def _warn_about_size(self, message: Message) -> None:
+        """Write a warning if a browser will ignore the session cookie of this answer.
+
+        The other cookies of fastgate are always small.
+        """
+        start = f"{self.session_cookie}=".encode()
+        for name, value in message.get("headers", ()):
+            if name.lower() == b"set-cookie" and value.startswith(start):
+                size = len(value.partition(b";")[0]) - len(b"=")
+                if size > _MAX_COOKIE_SIZE:
+                    _logger.warning(
+                        "The session cookie has %d bytes in its name and value. A browser "
+                        "ignores a cookie with more than %d bytes, so the change to the session "
+                        "is lost. The cookie holds the signed-in user and the values in "
+                        "request.session.",
+                        size,
+                        _MAX_COOKIE_SIZE,
+                    )
 
 
 def add_session_middleware(
