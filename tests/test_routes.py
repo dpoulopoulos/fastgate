@@ -587,6 +587,20 @@ async def test_callback_with_a_bad_claim_is_rejected(
     assert error_of(response) == error
 
 
+@pytest.mark.parametrize("secret", ["a+b", "a%41b", "s\u00e9cret"])
+async def test_sign_in_with_special_characters_in_the_client_secret(
+    secret: str, idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """The client secret reaches the token endpoint without a change."""
+    idp.client_secret = secret
+    config = make_config(client_secret=secret)
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    async with open_browser(make_app(provider)) as client:
+        response = await client.get("/auth/login")
+        callback = await client.get(idp.authorize(response.headers["location"]))
+    assert callback.status_code == 303
+
+
 async def test_callback_with_a_token_that_is_not_a_jwt_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:

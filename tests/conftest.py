@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit
 
 import httpx2
 import pytest
@@ -231,13 +231,16 @@ class FakeIdP:
 
         The fake accepts only the methods that its metadata lists. Without the
         list, it accepts only `client_secret_basic`, as the specification says.
+        With that method, it decodes the ID and the secret, as
+        RFC 6749, section 2.3.1 says.
         """
         methods = self.metadata.get("token_endpoint_auth_methods_supported") or [
             "client_secret_basic"
         ]
         scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
         if "client_secret_basic" in methods and scheme == "Basic":
-            client_id, _, secret = base64.b64decode(credentials).decode().partition(":")
+            encoded_id, _, encoded_secret = base64.b64decode(credentials).decode().partition(":")
+            client_id, secret = unquote_plus(encoded_id), unquote_plus(encoded_secret)
         elif "client_secret_post" in methods:
             client_id, secret = form.get("client_id", ""), form.get("client_secret", "")
         else:
