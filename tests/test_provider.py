@@ -8,10 +8,9 @@ import httpcore2
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
-from conftest import SECRET_KEY, FakeIdP
-from fastapi import FastAPI
+from conftest import FakeIdP, make_app, open_browser
 
-from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
+from fastgate import Provider, ProviderConfig
 
 pytestmark = pytest.mark.anyio
 
@@ -339,15 +338,8 @@ async def test_two_sign_ins_can_share_one_transport(
 ) -> None:
     """A second user who opens the sign-in route does not break the sign-in of the first."""
     provider = Provider(make_config(), transport=ClosableTransport(idp))
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
-    app.include_router(create_router(provider), prefix="/auth")
-
-    def browser() -> httpx2.AsyncClient:
-        transport = httpx2.ASGITransport(app=app)
-        return httpx2.AsyncClient(transport=transport, base_url="https://app.example.com")
-
-    async with browser() as first, browser() as second:
+    app = make_app(provider)
+    async with open_browser(app) as first, open_browser(app) as second:
         first_url = idp.authorize((await first.get("/auth/login")).headers["location"])
         second_url = idp.authorize((await second.get("/auth/login")).headers["location"])
         assert (await first.get(first_url)).status_code == 303
@@ -361,9 +353,7 @@ async def test_login_makes_no_new_tls_context(
     provider = Provider(make_config())
     # Put the metadata in the cache, so that the sign-in route sends no request.
     provider.client._update_server_metadata(dict(idp.metadata))
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
-    app.include_router(create_router(provider), prefix="/auth")
+    app = make_app(provider)
     made: list[ssl.SSLContext] = []
     make_context = httpcore2.default_ssl_context
 
@@ -372,8 +362,7 @@ async def test_login_makes_no_new_tls_context(
         return made[-1]
 
     monkeypatch.setattr(httpcore2, "default_ssl_context", count_context)
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         for _ in range(3):
             assert (await c.get("/auth/login")).status_code == 302
     assert made == []

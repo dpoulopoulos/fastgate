@@ -3,22 +3,14 @@
 import base64
 import json
 from collections.abc import Callable
-from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
-from fastapi import Depends, FastAPI
+from conftest import SECRET_KEY, Clock, FakeIdP, SignIn, add_me_route, make_app, open_browser
+from fastapi import FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fastgate import (
-    Provider,
-    ProviderConfig,
-    User,
-    add_session_middleware,
-    create_router,
-    current_user,
-)
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
 pytestmark = pytest.mark.anyio
 
@@ -29,25 +21,8 @@ MAX_AGE = 3600
 
 @pytest.fixture
 def app(provider: Provider) -> FastAPI:
-    """Return an application with an idle timeout, a public route, and a protected route."""
-    app = FastAPI()
-    add_session_middleware(
-        app,
-        secret_key=SECRET_KEY,
-        max_age=MAX_AGE,
-        idle_timeout=IDLE_TIMEOUT,
-    )
-    app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/")
-    async def home() -> dict[str, str]:
-        return {"page": "home"}
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
-    return app
+    """Return the application of the tests with an idle timeout."""
+    return make_app(provider, max_age=MAX_AGE, idle_timeout=IDLE_TIMEOUT)
 
 
 async def test_idle_user_is_signed_out(
@@ -185,19 +160,7 @@ async def test_sign_in_works_on_plain_http_without_the_secure_flag(
     """With `https_only=False`, a local application on plain HTTP can sign the user in."""
     config = make_config(redirect_uri="http://localhost:8000/auth/callback")
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
-    app = FastAPI()
-    add_session_middleware(
-        app,
-        secret_key=SECRET_KEY,
-        idle_timeout=IDLE_TIMEOUT,
-        https_only=False,
-    )
-    app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
+    app = make_app(provider, idle_timeout=IDLE_TIMEOUT, https_only=False)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://localhost:8000"
     ) as client:
@@ -226,14 +189,8 @@ async def test_sign_in_works_when_a_middleware_copies_the_scope(
     app.add_middleware(CopyScope)
     add_session_middleware(app, secret_key=SECRET_KEY, idle_timeout=IDLE_TIMEOUT)
     app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
-    async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=app), base_url="https://app.example.com"
-    ) as client:
+    add_me_route(app)
+    async with open_browser(app) as client:
         response = await client.get("/auth/login")
         await client.get(idp.authorize(response.headers["location"]))
         assert (await client.get("/me")).status_code == 200

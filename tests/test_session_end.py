@@ -1,21 +1,14 @@
 """Tests for the session values of the application after the session of the user ends."""
 
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Any
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
+from conftest import Clock, FakeIdP, SignIn, make_app, open_browser
 from fastapi import Depends, FastAPI, Request
 
-from fastgate import (
-    Provider,
-    ProviderConfig,
-    User,
-    add_session_middleware,
-    create_router,
-    current_user,
-)
+from fastgate import Provider, ProviderConfig, current_user
 
 pytestmark = pytest.mark.anyio
 
@@ -25,15 +18,9 @@ MAX_AGE = 3600
 IDLE_TIMEOUT = 900
 
 
-def make_app(provider: Provider, **session_options: int) -> FastAPI:
+def make_app_with_note(provider: Provider, **session_options: int) -> FastAPI:
     """Return an application that keeps a note of the user, and a cart, in the session."""
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY, **session_options)
-    app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
+    app = make_app(provider, **session_options)
 
     @app.post("/note", dependencies=[Depends(current_user)])
     async def write_note(request: Request) -> None:
@@ -59,7 +46,7 @@ def session_options() -> dict[str, int]:
 @pytest.fixture
 def app(provider: Provider, session_options: dict[str, int]) -> FastAPI:
     """Return the application with the note and the cart."""
-    return make_app(provider, **session_options)
+    return make_app_with_note(provider, **session_options)
 
 
 # The note is saved some time after the sign-in. The application then sends the
@@ -150,10 +137,8 @@ async def test_note_is_gone_after_a_change_of_the_provider(
         make_config(issuer="https://new-idp.example.com"),
         transport=httpx2.MockTransport(idp.handle),
     )
-    async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=make_app(new_provider)),
-        base_url="https://app.example.com",
-        cookies=browser.cookies,
+    async with open_browser(
+        make_app_with_note(new_provider), cookies=browser.cookies
     ) as browser_after_the_change:
         assert (await browser_after_the_change.get("/note")).json()["note"] is None
         assert (await browser_after_the_change.get("/me")).status_code == 401

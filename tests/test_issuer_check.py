@@ -2,12 +2,11 @@
 
 import logging
 from collections.abc import Callable
-from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import ISSUER, SECRET_KEY, FakeIdP, SignIn
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from conftest import ISSUER, SECRET_KEY, FakeIdP, SignIn, add_me_route, make_app, open_browser
+from fastapi import APIRouter, FastAPI, HTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
 from starlette.routing import BaseRoute, Match
@@ -29,14 +28,6 @@ MakeConfig = Callable[..., ProviderConfig]
 OTHER_ISSUER = "https://other.example.com"
 
 
-def add_me_route(app: FastAPI) -> None:
-    """Add a protected route to the application."""
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
-
 def new_app() -> FastAPI:
     """Return an application with the secret key of the `app` fixture, and no routes."""
     app = FastAPI()
@@ -46,10 +37,7 @@ def new_app() -> FastAPI:
 
 async def status_of_me(app: FastAPI, browser: httpx2.AsyncClient, path: str = "/me") -> int:
     """Return the status of a protected route of `app`, with the cookies of the browser."""
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(
-        transport=transport, base_url="https://app.example.com", cookies=browser.cookies
-    ) as client:
+    async with open_browser(app, cookies=browser.cookies) as client:
         return (await client.get(path)).status_code
 
 
@@ -160,9 +148,8 @@ async def test_sign_in_reports_that_the_check_cannot_work(
 
     app = new_app()
     app.mount("/auth", hidden)
-    transport = httpx2.ASGITransport(app=app)
     with caplog.at_level(logging.ERROR, logger="fastgate"):
-        async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        async with open_browser(app) as c:
             response = await c.get("/auth/login")
     assert response.status_code == 302
     assert "cannot find its routes" in caplog.text
@@ -187,8 +174,7 @@ async def test_issuer_check_works_with_the_session_middleware_of_starlette(
     issuer: str, status: int, idp: FakeIdP, provider: Provider, make_config: MakeConfig
 ) -> None:
     """The check does not need the middleware of fastgate to find the providers."""
-    transport = httpx2.ASGITransport(app=starlette_app(provider))
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(starlette_app(provider)) as c:
         response = await c.get(idp.authorize((await c.get("/auth/login")).headers["location"]))
         assert response.status_code == 303
         assert (await c.get("/me")).status_code == 200
@@ -218,18 +204,10 @@ async def test_one_request_searches_the_routes_at_most_one_time(
     idle_timeout: int | None, idp: FakeIdP, provider: Provider
 ) -> None:
     """The check of the provider does not repeat the search in one request."""
-    app = FastAPI()
-    add_session_middleware(
-        app,
-        secret_key=SECRET_KEY,
-        idle_timeout=idle_timeout,
-    )
-    app.include_router(create_router(provider), prefix="/auth")
-    add_me_route(app)
+    app = make_app(provider, idle_timeout=idle_timeout)
     counter = SearchCounter()
     app.router.routes.append(counter)
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         await c.get(idp.authorize((await c.get("/auth/login")).headers["location"]))
         # The sign-in route also does the check, for a user who is signed in.
         for path in ("/me", "/auth/login"):

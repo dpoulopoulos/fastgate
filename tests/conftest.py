@@ -309,22 +309,51 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
     return Provider(make_config(), transport=httpx2.MockTransport(idp.handle))
 
 
-@pytest.fixture
-def app(provider: Provider) -> FastAPI:
-    """Return an application with the fastgate routes, a home page, and a protected route."""
+def add_me_route(app: FastAPI) -> None:
+    """Add the protected route `/me`, which answers with the user."""
+
+    @app.get("/me")
+    async def me(user: Annotated[User, Depends(current_user)]) -> User:
+        return user
+
+
+def make_app(provider: Provider, **session_options: Any) -> FastAPI:
+    """Return the application of the tests.
+
+    It has the session cookie, the fastgate routes at `/auth`, a home page, and
+    the protected route `/me`.
+
+    Args:
+        provider: The provider of the fastgate routes.
+        **session_options: The arguments for `add_session_middleware`.
+    """
     app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
+    add_session_middleware(app, secret_key=SECRET_KEY, **session_options)
     app.include_router(create_router(provider), prefix="/auth")
 
     @app.get("/")
     async def home() -> dict[str, str]:
         return {"page": "home"}
 
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
+    add_me_route(app)
     return app
+
+
+def open_browser(app: FastAPI, **options: Any) -> httpx2.AsyncClient:
+    """Return an HTTP client for an application, with its own cookies.
+
+    Args:
+        app: The application that gets the requests.
+        **options: More arguments for `httpx2.AsyncClient`.
+    """
+    transport = httpx2.ASGITransport(app=app)
+    return httpx2.AsyncClient(transport=transport, base_url="https://app.example.com", **options)
+
+
+@pytest.fixture
+def app(provider: Provider) -> FastAPI:
+    """Return the application of the tests, with the default session options."""
+    return make_app(provider)
 
 
 @pytest.fixture
@@ -336,11 +365,7 @@ def make_browser(idp: FakeIdP, app: FastAPI) -> Callable[[], httpx2.AsyncClient]
     """
 
     def _make_browser() -> httpx2.AsyncClient:
-        return httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app),
-            mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)},
-            base_url="https://app.example.com",
-        )
+        return open_browser(app, mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)})
 
     return _make_browser
 
@@ -408,8 +433,7 @@ def set_cookie_of() -> Callable[[FastAPI], Awaitable[str]]:
         async def write(request: Request) -> None:
             request.session["key"] = "value"
 
-        transport = httpx2.ASGITransport(app=app)
-        async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+        async with open_browser(app) as c:
             header: str = (await c.get("/write")).headers["set-cookie"].lower()
         return header
 
@@ -442,9 +466,7 @@ def example_app(idp: FakeIdP, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 @pytest.fixture
 async def example_browser(idp: FakeIdP, example_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
     """Return a browser that reaches the example application and the fake provider."""
-    async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=example_app),
-        mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)},
-        base_url="https://app.example.com",
+    async with open_browser(
+        example_app, mounts={"all://idp.example.com": httpx2.MockTransport(idp.handle)}
     ) as client:
         yield client

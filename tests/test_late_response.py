@@ -2,14 +2,13 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, Clock, FakeIdP, SignIn
-from fastapi import Depends, FastAPI, Request
+from conftest import Clock, FakeIdP, SignIn, make_app
+from fastapi import FastAPI, Request
 
-from fastgate import Provider, User, add_session_middleware, create_router, current_user
+from fastgate import Provider
 
 pytestmark = pytest.mark.anyio
 
@@ -57,13 +56,7 @@ def app(
     provider: Provider, slow_route: SlowRoute, max_age: int, idle_timeout: int | None
 ) -> FastAPI:
     """Return an application with a slow route that does not use the session."""
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY, max_age=max_age, idle_timeout=idle_timeout)
-    app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
+    app = make_app(provider, max_age=max_age, idle_timeout=idle_timeout)
 
     @app.get("/slow")
     async def slow() -> None:
