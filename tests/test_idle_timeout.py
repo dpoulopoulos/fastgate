@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 import httpx2
 import pytest
 from conftest import SECRET_KEY, Clock, FakeIdP, SignIn, add_me_route, make_app, open_browser
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -351,6 +351,40 @@ async def test_end_of_the_idle_timeout_deletes_the_activity_cookie(
 async def test_visitor_who_is_not_signed_in_gets_no_cookie(browser: httpx2.AsyncClient) -> None:
     """The idle timeout does not start a session for a visitor."""
     assert "set-cookie" not in (await browser.get("/")).headers
+
+
+async def test_answer_with_the_activity_cookie_varies_on_the_cookie(
+    app: FastAPI, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A shared cache must not give the activity cookie of one user to other visitors."""
+
+    @app.get("/public")
+    async def public(response: Response) -> None:
+        # The route does not use the session, so Starlette adds no `Vary` header.
+        response.headers["Cache-Control"] = "public, max-age=60"
+
+    await browser.get(await sign_in())
+    response = await browser.get("/public")
+    assert "set-cookie" in response.headers
+    assert response.headers["vary"] == "Cookie"
+
+
+async def test_deletion_of_the_activity_cookie_varies_on_the_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """A shared cache must not delete the cookie of one user for other visitors."""
+    await browser.get(await sign_in())
+    clock.advance(IDLE_TIMEOUT + 1)
+    response = await browser.get("/")
+    assert "set-cookie" in response.headers
+    assert "Cookie" in response.headers["vary"]
+
+
+async def test_answer_to_a_visitor_does_not_vary_on_the_cookie(
+    browser: httpx2.AsyncClient,
+) -> None:
+    """A shared cache can still give one answer to all the visitors with no session."""
+    assert "vary" not in (await browser.get("/")).headers
 
 
 async def test_sign_out_still_deletes_the_cookie(
