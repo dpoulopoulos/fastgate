@@ -174,6 +174,10 @@ Some things to know about the idle timeout:
   session does not count for another one.
 - The time of the last request is the time of the answer. A request that runs for a long time is
   thus activity until it ends.
+- fastgate can save that time only with an answer. While a slow request runs, the other requests of
+  the browser do not see it. With a timeout of 15 minutes, a user can start a slow report 10
+  minutes after the last request, and open the next page 6 minutes later, before the report
+  is ready. That page sees only the older time, so the user is signed out.
 - An open WebSocket connection is not activity. A cookie goes only with an HTTP answer, so the
   session cannot save the time of a WebSocket message.
 - Activity does not move the end of the session. The session still ends `max_age` seconds after the
