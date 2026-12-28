@@ -6,11 +6,12 @@ from datetime import timedelta
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, FakeIdP, SignIn
+from conftest import SECRET_KEY, FakeIdP, SignIn, open_browser
 from fastapi import FastAPI
 from pydantic import SecretBytes, SecretStr
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastgate import add_session_middleware
 
@@ -165,6 +166,27 @@ def test_another_middleware_is_not_a_problem() -> None:
     app = FastAPI()
     app.add_middleware(GZipMiddleware)
     add_session_middleware(app, secret_key=SECRET_KEY)
+
+
+async def test_middleware_that_is_a_function_is_not_a_problem() -> None:
+    """Starlette also takes a function that returns the middleware."""
+
+    def pass_through(app: ASGIApp) -> ASGIApp:
+        async def middleware(scope: Scope, receive: Receive, send: Send) -> None:
+            await app(scope, receive, send)
+
+        return middleware
+
+    app = FastAPI()
+    app.add_middleware(pass_through)
+    add_session_middleware(app, secret_key=SECRET_KEY)
+
+    @app.get("/")
+    async def home() -> str:
+        return "home"
+
+    async with open_browser(app) as browser:
+        assert (await browser.get("/")).status_code == 200
 
 
 OPTIONS = pytest.mark.parametrize("option", ["max_age", "idle_timeout"])
