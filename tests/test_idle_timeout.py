@@ -9,6 +9,7 @@ import httpx2
 import pytest
 from conftest import Clock, FakeIdP
 from fastapi import Depends, FastAPI
+from starlette.types import Receive, Scope, Send
 
 from fastgate import Provider, User, add_session_middleware, create_router, current_user
 
@@ -80,6 +81,31 @@ async def test_request_to_a_public_route_is_activity(
     await browser.get("/")
     clock.advance(IDLE_TIMEOUT - 10)
     assert (await browser.get("/me")).status_code == 200
+
+
+async def send_no_headers(scope: Scope, receive: Receive, send: Send) -> None:
+    """An ASGI application whose answer has no `headers`, which ASGI permits."""
+    await send({"type": "http.response.start", "status": 204})
+    await send({"type": "http.response.body", "body": b""})
+
+
+async def test_response_without_headers_works_for_a_visitor(
+    app: FastAPI, browser: httpx2.AsyncClient
+) -> None:
+    """The idle timeout does not need the response to have headers."""
+    app.mount("/raw", send_no_headers)
+    assert (await browser.get("/raw/")).status_code == 204
+
+
+async def test_response_without_headers_is_activity_of_a_signed_in_user(
+    app: FastAPI, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The activity cookie also goes out with a response that has no headers."""
+    app.mount("/raw", send_no_headers)
+    await browser.get(await sign_in())
+    response = await browser.get("/raw/")
+    assert response.status_code == 204
+    assert response.headers["set-cookie"].startswith("fastgate_activity_")
 
 
 async def test_active_user_is_signed_out_at_max_age(

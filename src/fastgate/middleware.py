@@ -117,6 +117,7 @@ class _SessionKeeper:
 
         async def send_with_activity(message: Message) -> None:
             if message["type"] == "http.response.start":
+                message.setdefault("headers", [])  # ASGI does not require the key.
                 headers = MutableHeaders(scope=message)
                 live = live_session_id(scope)
                 if live is not None:
