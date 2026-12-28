@@ -96,6 +96,14 @@ def test_required_fields_cannot_be_empty(field: str, make_config: MakeConfig) ->
         ("issuer", "http://[abc"),
         ("redirect_uri", "/auth/callback"),
         ("redirect_uri", "app.example.com/auth/callback"),
+        ("issuer", "ftp://idp.example.com"),
+        ("issuer", "//idp.example.com"),
+        ("issuer", "https://"),
+        ("issuer", "https:///callback"),
+        ("redirect_uri", "ftp://idp.example.com"),
+        ("redirect_uri", "//idp.example.com"),
+        ("redirect_uri", "https://"),
+        ("redirect_uri", "https:///callback"),
     ],
 )
 def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) -> None:
