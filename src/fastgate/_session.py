@@ -9,6 +9,7 @@ for that reason: a database lookup must wait, and a cookie read does not.
 import secrets
 import time
 from collections.abc import Iterable, Iterator
+from typing import Any
 
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
@@ -30,6 +31,10 @@ IDLE_TIMEOUT_SCOPE_KEY = "fastgate.idle_timeout"
 # of each session that it could prove, in the ASGI scope of each request. The
 # value is a dictionary from the session ID to the time. See `save_user`.
 ACTIVITY_SCOPE_KEY = "fastgate.activity"
+# Where the session middleware of fastgate puts the sign-ins in progress, in the
+# ASGI scope of each request: the session that they belong to, and a dictionary
+# with their values. The middleware saves each of them in a cookie of its own.
+SIGN_INS_SCOPE_KEY = "fastgate.sign_ins"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
@@ -63,8 +68,9 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
     """Sign the user in. This removes the old session values first.
 
     The values of the other sign-ins in progress stay, so that a sign-in in
-    another tab can still finish. Authlib checks each of them, and refuses one
-    that is too old.
+    another tab can still finish. This is also true when the application keeps
+    them in the session. Authlib checks each of them, and refuses one that is
+    too old.
 
     The cookie is signed but not encrypted. Thus it holds only the fields of
     `User`, the expiry time, the client ID, and the ID of the session, and no
@@ -97,13 +103,47 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
     request.session[_KEY] = saved
 
 
+def sign_in_request(request: Request) -> Request:
+    """Return the request to give to Authlib, which keeps the sign-in values in its session.
+
+    With the session middleware of fastgate, the session of the returned
+    request is the dictionary of the sign-ins in progress. Authlib then does
+    not change the session of the user. Thus the answer of the sign-in route
+    does not send the session cookie, and cannot put an old session back.
+
+    An application with a different session middleware has no cookies for the
+    sign-ins. There Authlib keeps the values in the session.
+    """
+    sign_ins = _sign_ins(request.scope)
+    if sign_ins is None:
+        return request
+    return Request({**request.scope, "session": sign_ins}, request.receive)
+
+
 def has_sign_in_values(request: Request) -> bool:
-    """Tell if the session holds the values of a sign-in in progress."""
-    return any(key.startswith(_SIGN_IN_PREFIX) for key in request.session)
+    """Tell if the browser sent the values of a sign-in in progress, of any `state`."""
+    sign_ins = _sign_ins(request.scope)
+    values = request.session if sign_ins is None else sign_ins
+    return any(key.startswith(_SIGN_IN_PREFIX) for key in values)
+
+
+def _sign_ins(scope: Scope) -> dict[str, Any] | None:
+    """Return the sign-ins in progress, or `None` if the application keeps them in the session.
+
+    A mounted application with a different session middleware also gets the
+    scope of the outer application. The sign-ins there belong to the outer
+    session, so they do not count.
+    """
+    session, sign_ins = scope.get(SIGN_INS_SCOPE_KEY, (None, None))
+    return sign_ins if session is not None and session is scope.get("session") else None
 
 
 def _remove_values(session: dict[str, object]) -> None:
-    """Remove the user and the values of the application. Keep the sign-ins in progress."""
+    """Remove the user and the values of the application.
+
+    Keep the sign-ins in progress. They are in the session only with a session
+    middleware that is not the one of fastgate.
+    """
     for key in list(session):
         if not key.startswith(_SIGN_IN_PREFIX):
             del session[key]
@@ -312,5 +352,8 @@ def _layers(app: object) -> Iterator[object]:
 
 
 async def clear_user(request: Request) -> None:
-    """Sign the user out. This removes all the session values."""
+    """Sign the user out. This removes all the session values and the sign-ins in progress."""
+    sign_ins = _sign_ins(request.scope)
+    if sign_ins is not None:
+        sign_ins.clear()
     request.session.clear()

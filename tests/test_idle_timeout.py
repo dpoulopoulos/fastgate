@@ -197,7 +197,8 @@ async def test_sign_in_works_on_plain_http_without_the_secure_flag(
         response = await client.get("/auth/login")
         callback = await client.get(idp.authorize(response.headers["location"]))
         cookies = [cookie.lower() for cookie in callback.headers.get_list("set-cookie")]
-        assert len(cookies) == 2
+        # The session, the time of the last request, and the deletion of the sign-in values.
+        assert len(cookies) == 3
         assert not any("secure" in cookie for cookie in cookies)
         assert (await client.get("/me")).status_code == 200
 

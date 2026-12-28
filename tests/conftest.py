@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit
 import httpx2
 import pytest
 from fastapi import Depends, FastAPI, Request
+from itsdangerous import URLSafeSerializer
 from joserfc import jwt
 from joserfc.jwk import RSAKey
 
@@ -412,6 +413,22 @@ def read_session() -> Callable[[httpx2.Response], dict[str, Any]]:
         return session
 
     return _read_session
+
+
+@pytest.fixture
+def read_sign_in() -> Callable[[httpx2.Response], dict[str, Any]]:
+    """Return a function that reads the sign-in values that a response saved in their cookie.
+
+    The result has one key, the one of Authlib.
+    """
+
+    def _read_sign_in(response: httpx2.Response) -> dict[str, Any]:
+        (name,) = (n for n in response.cookies if n.startswith("__Host-fastgate_sign_in_"))
+        serializer = URLSafeSerializer(SECRET_KEY, salt="fastgate.sign_in")
+        key, values = serializer.loads(response.cookies[name])
+        return {key: values}
+
+    return _read_sign_in
 
 
 @pytest.fixture

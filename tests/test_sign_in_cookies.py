@@ -1,0 +1,341 @@
+"""Tests for the cookies that hold the values of the sign-ins in progress."""
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+
+import httpx2
+import pytest
+from conftest import SECRET_KEY, FakeIdP, SignIn, add_me_route, make_app, open_browser
+from fastapi import FastAPI
+from starlette.middleware.sessions import SessionMiddleware
+
+from fastgate import Provider, ProviderConfig, create_router
+
+pytestmark = pytest.mark.anyio
+
+PREFIX = "__Host-fastgate_sign_in_"
+MakeConfig = Callable[..., ProviderConfig]
+LateResponse = Callable[[], Awaitable[httpx2.Response]]
+StartRequest = Callable[[str, str], Awaitable[LateResponse]]
+
+
+class SlowIdP:
+    """A provider that keeps one request until the test lets it answer.
+
+    Attributes:
+        held_url: The URL that waits. Only the next request to it waits.
+        started: Set when that request arrived.
+        release: The test sets this to let the provider answer.
+    """
+
+    def __init__(self, idp: FakeIdP) -> None:
+        """Make a provider that keeps no request."""
+        self.idp = idp
+        self.held_url: str | None = None
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def handle(self, request: httpx2.Request) -> httpx2.Response:
+        """Answer as the fake provider does, but late for one request."""
+        if str(request.url) == self.held_url:
+            self.held_url = None
+            self.started.set()
+            await self.release.wait()
+        return self.idp.handle(request)
+
+
+@pytest.fixture
+def slow_idp(idp: FakeIdP) -> SlowIdP:
+    """Return the slow provider of the application."""
+    return SlowIdP(idp)
+
+
+@pytest.fixture
+def new_provider(slow_idp: SlowIdP, make_config: MakeConfig) -> Callable[[], Provider]:
+    """Return a function that makes a provider with no metadata, as at the start of a process."""
+    return lambda: Provider(make_config(), transport=httpx2.MockTransport(slow_idp.handle))
+
+
+@pytest.fixture(params=[None, 900], ids=["no idle timeout", "idle timeout"])
+def idle_timeout(request: pytest.FixtureRequest) -> int | None:
+    """Return the idle timeout of the application. Each test runs with and without one."""
+    timeout: int | None = request.param
+    return timeout
+
+
+@pytest.fixture
+def app(new_provider: Callable[[], Provider], idle_timeout: int | None) -> FastAPI:
+    """Return the application, connected to the slow provider."""
+    return make_app(new_provider(), idle_timeout=idle_timeout)
+
+
+@pytest.fixture
+async def second_process(
+    new_provider: Callable[[], Provider], idle_timeout: int | None, browser: httpx2.AsyncClient
+) -> AsyncIterator[httpx2.AsyncClient]:
+    """Return a client for a second process of the application, in the same browser.
+
+    The process has no metadata yet, so its first sign-in waits for the provider.
+    """
+    app = make_app(new_provider(), idle_timeout=idle_timeout)
+    async with open_browser(app) as client:
+        client.cookies.jar = browser.cookies.jar
+        yield client
+
+
+@pytest.fixture
+async def start_request(
+    slow_idp: SlowIdP, second_process: httpx2.AsyncClient
+) -> AsyncIterator[StartRequest]:
+    """Return a function that starts a request which waits for a URL of the provider.
+
+    That function returns a second one, which lets the provider answer, and
+    waits until the browser has the response.
+    """
+    requests: list[asyncio.Task[httpx2.Response]] = []
+
+    async def _start_request(url: str, held_url: str) -> LateResponse:
+        slow_idp.held_url = held_url
+        request = asyncio.create_task(second_process.get(url))
+        requests.append(request)
+        await asyncio.wait_for(slow_idp.started.wait(), timeout=5)
+
+        async def _late_response() -> httpx2.Response:
+            slow_idp.release.set()
+            return await request
+
+        return _late_response
+
+    yield _start_request
+    slow_idp.release.set()
+    await asyncio.gather(*requests)
+
+
+@pytest.fixture
+def start_slow_login(idp: FakeIdP, start_request: StartRequest) -> Callable[[], Awaitable[object]]:
+    """Return a function that starts a sign-in which waits for the metadata."""
+    return lambda: start_request("/auth/login", idp.discovery_url)
+
+
+async def test_late_login_does_not_undo_a_sign_out(
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_login: Callable[[], Awaitable[LateResponse]],
+) -> None:
+    """A user who signs out while the sign-in route waits stays signed out."""
+    await browser.get(await sign_in())
+    late_login = await start_slow_login()
+    await browser.post("/auth/logout")
+    assert (await late_login()).status_code == 302
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_late_login_does_not_bring_the_previous_user_back(
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_login: Callable[[], Awaitable[LateResponse]],
+) -> None:
+    """A different user who signs in while the sign-in route waits stays signed in."""
+    await browser.get(await sign_in())
+    late_login = await start_slow_login()
+    await browser.post("/auth/logout")
+    idp.claims.update(sub="user-2", name="Grace Hopper")
+    await browser.get(await sign_in())
+    assert (await late_login()).status_code == 302
+    assert (await browser.get("/me")).json()["id"] == "user-2"
+
+
+async def test_late_login_does_not_undo_the_sign_in_of_another_tab(
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_login: Callable[[], Awaitable[LateResponse]],
+) -> None:
+    """A user who signs in from another tab while the sign-in route waits stays signed in."""
+    callback_url = await sign_in()
+    late_login = await start_slow_login()
+    assert (await browser.get(callback_url)).status_code == 303
+    assert (await late_login()).status_code == 302
+    assert (await browser.get("/me")).status_code == 200
+
+
+async def test_sign_ins_that_start_at_the_same_moment_all_finish(
+    idp: FakeIdP, app: FastAPI, browser: httpx2.AsyncClient
+) -> None:
+    """Three tabs send their requests before the first answer arrives."""
+    logins = []
+    for _ in range(3):
+        # Each tab sends the cookies of the start, which are none.
+        async with open_browser(app) as tab:
+            logins.append(await tab.get("/auth/login"))
+    for login in logins:
+        browser.cookies.update(login.cookies)
+    for login in logins:
+        assert (await browser.get(idp.authorize(login.headers["location"]))).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+
+
+async def test_sign_in_that_starts_during_a_callback_can_finish(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, start_request: StartRequest
+) -> None:
+    """Tab 2 starts a sign-in while the callback of tab 1 waits for the provider."""
+    late_callback = await start_request(await sign_in(), idp.token_url)
+    second_callback_url = await sign_in()
+    assert (await late_callback()).status_code == 303
+    assert (await browser.get(second_callback_url)).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+
+
+@pytest.mark.parametrize("signed_in", [False, True], ids=["visitor", "signed in"])
+async def test_login_does_not_send_the_session_cookie(
+    signed_in: bool, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The answer of the sign-in route sets the cookie of the sign-in, and not the session."""
+    if signed_in:
+        await browser.get(await sign_in())
+    response = await browser.get("/auth/login")
+    names = [header.split("=")[0] for header in response.headers.get_list("set-cookie")]
+    assert "__Host-fastgate_session" not in names
+    assert len([name for name in names if name.startswith(PREFIX)]) == 1
+    assert response.headers["vary"] == "Cookie"
+
+
+@pytest.mark.parametrize("idle_timeout", [None], indirect=True)
+async def test_sign_in_cookie_and_its_deletion_have_safe_attributes(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A browser accepts the `__Host-` prefix only with `Secure`, `Path=/`, and no `Domain`."""
+    saved = (await browser.get("/auth/login")).headers["set-cookie"]
+    deleted = (await browser.post("/auth/logout")).headers["set-cookie"]
+    for header in (saved, deleted):
+        assert header.startswith(PREFIX)
+        attributes = {part.strip().lower() for part in header.split(";")[1:]}
+        assert {"path=/", "httponly", "secure", "samesite=lax"} <= attributes
+        assert "domain" not in header.lower()
+
+
+async def test_sign_in_cookie_follows_the_name_and_https_only(provider: Provider) -> None:
+    """On plain HTTP, the cookie has no prefix and no `Secure` flag."""
+    async with open_browser(make_app(provider, cookie_name="shop", https_only=False)) as c:
+        header = (await c.get("/auth/login")).headers["set-cookie"]
+    assert header.startswith("shop_sign_in_")
+    assert "secure" not in header.lower()
+
+
+async def test_browser_keeps_at_most_five_sign_ins(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The sixth sign-in deletes the cookie of the oldest one."""
+    callback_urls = [await sign_in() for _ in range(6)]
+    assert len([name for name in browser.cookies if name.startswith(PREFIX)]) == 5
+    assert (await browser.get(callback_urls[0])).status_code == 400
+    assert (await browser.get(callback_urls[1])).status_code == 303
+    assert (await browser.get(callback_urls[5])).status_code == 303
+
+
+async def test_logout_deletes_the_cookies_of_all_the_sign_ins(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """After a sign-out, no callback URL from before it signs the user in."""
+    await browser.get(await sign_in())
+    callback_urls = [await sign_in(), await sign_in()]
+    await browser.post("/auth/logout")
+    assert not browser.cookies
+    for url in callback_urls:
+        assert (await browser.get(url)).status_code == 400
+    assert (await browser.get("/me")).status_code == 401
+
+
+async def test_failed_callback_deletes_only_its_own_sign_in(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The values of a callback that fails are not good for a second try."""
+    failed, other = await sign_in(), await sign_in()
+    idp.claims["aud"] = "another-client"
+    assert (await browser.get(failed)).status_code == 400
+    assert len([name for name in browser.cookies if name.startswith(PREFIX)]) == 1
+    idp.claims.clear()
+    assert (await browser.get(other)).status_code == 303
+
+
+@pytest.mark.parametrize("state", ["a%3Bb", "a%0D%0Ab", "%C3%A9", "..%2F", "a_b", ""])
+async def test_state_of_the_url_does_not_get_into_a_cookie_name(
+    state: str, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A forged `state` with special characters is rejected, and the answer sets no cookie."""
+    await sign_in()
+    response = await browser.get(f"/auth/callback?code=code-1&state={state}")
+    assert response.status_code == 400
+    assert response.json()["detail"]["error"] == "mismatching_state"
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("source", ["another sign-in", "session", "changed"])
+async def test_sign_in_cookie_with_a_wrong_value_is_ignored(
+    source: str, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A cookie counts only with its own signature, and only for its own `state`."""
+    await browser.get(await sign_in())
+    await sign_in()
+    ((other_name, other_value),) = (
+        item for item in browser.cookies.items() if item[0].startswith(PREFIX)
+    )
+    session = browser.cookies["__Host-fastgate_session"]
+    callback_url = await sign_in()
+    (name,) = (n for n in browser.cookies if n.startswith(PREFIX) and n != other_name)
+    value = {
+        "another sign-in": other_value,
+        "session": session,
+        "changed": f"x{browser.cookies[name]}",
+    }[source]
+    browser.cookies.delete(name)
+    browser.cookies.set(name, value, domain="app.example.com")
+    assert (await browser.get(callback_url)).status_code == 400
+
+
+def add_starlette_session(app: FastAPI, provider: Provider) -> None:
+    """Add the session middleware of Starlette, the fastgate routes, and `/me`."""
+    app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, https_only=True)
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+
+
+async def test_application_with_the_session_of_starlette_keeps_the_values_there(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """Without the middleware of fastgate, the sign-in values stay in the session."""
+    app = FastAPI()
+    add_starlette_session(app, provider)
+    async with open_browser(app) as c:
+        first = idp.authorize((await c.get("/auth/login")).headers["location"])
+        second = idp.authorize((await c.get("/auth/login")).headers["location"])
+        assert list(c.cookies) == ["session"]
+        forged = await c.get("/auth/callback?code=code-1&state=forged")
+        assert "CSRF" in forged.json()["detail"]["error_description"]
+        assert (await c.get(first)).status_code == 303
+        assert (await c.get("/me")).status_code == 200
+        await c.post("/auth/logout")
+        assert (await c.get(second)).status_code == 400
+        assert (await c.get("/me")).status_code == 401
+
+
+async def test_mounted_session_of_starlette_does_not_use_the_cookies_of_the_outer_application(
+    idp: FakeIdP, provider: Provider, make_config: MakeConfig
+) -> None:
+    """A sign-out from a panel with its own session keeps the sign-ins of the outer one."""
+    config = make_config(
+        client_id="panel", redirect_uri="https://app.example.com/panel/auth/callback"
+    )
+    panel = FastAPI()
+    add_starlette_session(panel, Provider(config, transport=httpx2.MockTransport(idp.handle)))
+    app = make_app(provider)
+    app.mount("/panel", panel)
+    async with open_browser(app) as c:
+        outer = idp.authorize((await c.get("/auth/login")).headers["location"])
+        inner = idp.authorize((await c.get("/panel/auth/login")).headers["location"])
+        assert len([name for name in c.cookies if name.startswith(PREFIX)]) == 1
+        assert (await c.get(inner)).status_code == 303
+        assert (await c.get("/panel/me")).status_code == 200
+        await c.post("/panel/auth/logout")
+        assert (await c.get(outer)).status_code == 303
+        assert (await c.get("/me")).status_code == 200
