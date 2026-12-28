@@ -4,11 +4,11 @@ from collections.abc import Callable, Iterator
 from typing import Annotated
 
 import pytest
-from conftest import SECRET_KEY, Clock, FakeIdP
-from fastapi import APIRouter, Depends, FastAPI, WebSocket
+from conftest import Clock, FakeIdP, make_app
+from fastapi import APIRouter, Depends, WebSocket
 from starlette.testclient import TestClient, WebSocketDenialResponse
 
-from fastgate import Provider, User, add_session_middleware, create_router, current_user
+from fastgate import Provider, User, current_user
 
 # The two forms of the dependency: a parameter of the route, and a router.
 # The URLs have the host of the application, so that the browser sends its cookie.
@@ -24,9 +24,7 @@ def make_client(provider: Provider) -> Iterator[Callable[..., TestClient]]:
     clients: list[TestClient] = []
 
     def _make_client(**session_options: int) -> TestClient:
-        app = FastAPI()
-        add_session_middleware(app, secret_key=SECRET_KEY, **session_options)
-        app.include_router(create_router(provider), prefix="/auth")
+        app = make_app(provider, **session_options)
 
         @app.websocket("/ws")
         async def by_parameter(

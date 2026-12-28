@@ -11,7 +11,16 @@ from urllib.parse import parse_qs, urlsplit
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
-from conftest import OTHER_KEY, ROTATED_KEY, SECRET_KEY, Clock, FakeIdP, SignIn
+from conftest import (
+    OTHER_KEY,
+    ROTATED_KEY,
+    SECRET_KEY,
+    Clock,
+    FakeIdP,
+    SignIn,
+    make_app,
+    open_browser,
+)
 from fastapi import FastAPI
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -54,11 +63,7 @@ async def test_login_sends_the_configured_scopes(
     """The redirect asks for the scopes of the configuration, not for the default ones."""
     config = make_config(scopes=("openid", "groups"))
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
-    app.include_router(create_router(provider), prefix="/auth")
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(make_app(provider)) as c:
         response = await c.get("/auth/login")
     assert parse_qs(urlsplit(response.headers["location"]).query)["scope"] == ["openid groups"]
 
@@ -123,8 +128,7 @@ async def test_login_without_a_session_middleware_fails_clearly(provider: Provid
     """An application without `SessionMiddleware` gets a clear error."""
     app = FastAPI()
     app.include_router(create_router(provider))
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         with pytest.raises(AssertionError, match="SessionMiddleware"):
             await c.get("/login")
 
@@ -263,11 +267,7 @@ async def test_login_with_an_issuer_that_differs_only_in_a_slash_is_a_bad_gatewa
     """
     config = make_config(issuer=f"{idp.metadata['issuer']}/")
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
-    app.include_router(create_router(provider), prefix="/auth")
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(make_app(provider)) as c:
         response = await c.get("/auth/login")
     assert idp.calls == [idp.discovery_url]
     assert response.status_code == 502
@@ -308,8 +308,7 @@ async def test_callback_redirect_can_be_changed(idp: FakeIdP, provider: Provider
     app = FastAPI()
     add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider, after_login="/dashboard"), prefix="/auth")
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         url = idp.authorize((await c.get("/auth/login")).headers["location"])
         response = await c.get(url)
     assert response.headers["location"] == "/dashboard"
@@ -377,8 +376,7 @@ async def test_callback_without_a_state_is_rejected(
 async def test_callback_from_another_browser_is_rejected(app: FastAPI, sign_in: SignIn) -> None:
     """A callback without the cookie of the sign-in is rejected."""
     url = await sign_in()
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         response = await c.get(url)
     assert response.status_code == 400
     assert error_of(response) == "mismatching_state"
@@ -979,11 +977,7 @@ async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requeste
     """Without the `email` and `profile` scopes, the provider has no claims to give."""
     idp.claims.update(email=None, name=None)
     provider = Provider(make_config(scopes=("openid",)), transport=httpx2.MockTransport(idp.handle))
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY)
-    app.include_router(create_router(provider), prefix="/auth")
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(make_app(provider)) as c:
         url = idp.authorize((await c.get("/auth/login")).headers["location"])
         assert (await c.get(url)).status_code == 303
     assert idp.userinfo_url not in idp.calls
@@ -1105,8 +1099,7 @@ async def test_callback_of_one_provider_refuses_the_sign_in_of_another(
         )
         provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
         app.include_router(create_router(provider), prefix=prefix)
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         callback_url = idp.authorize((await c.get("/one/login")).headers["location"])
         response = await c.get(callback_url.replace("/one/callback", "/two/callback"))
     assert response.status_code == 400
@@ -1144,8 +1137,7 @@ async def test_logout_redirect_can_be_changed(provider: Provider) -> None:
     app = FastAPI()
     add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider, after_logout="/goodbye"), prefix="/auth")
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(app) as c:
         response = await c.post("/auth/logout")
     assert response.headers["location"] == "/goodbye"
 

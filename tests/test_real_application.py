@@ -9,22 +9,14 @@ import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, FakeIdP
-from fastapi import Depends, FastAPI
+from conftest import FakeIdP, make_app, open_browser
+from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from fastgate import (
-    Provider,
-    ProviderConfig,
-    User,
-    add_session_middleware,
-    create_router,
-    current_user,
-)
+from fastgate import Provider, ProviderConfig
 
 
 class LocalIdP(FakeIdP):
@@ -83,19 +75,6 @@ def local_idp(monkeypatch: pytest.MonkeyPatch) -> Iterator[LocalIdP]:
     thread.join()
 
 
-def make_app(provider: Provider, **session_options: int) -> FastAPI:
-    """Return an application with the fastgate routes and a protected route."""
-    app = FastAPI()
-    add_session_middleware(app, secret_key=SECRET_KEY, **session_options)
-    app.include_router(create_router(provider), prefix="/auth")
-
-    @app.get("/me")
-    async def me(user: Annotated[User, Depends(current_user)]) -> User:
-        return user
-
-    return app
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("claims_from_userinfo", [False, True], ids=["ID token", "UserInfo"])
 async def test_sign_in_with_the_default_http_client(
@@ -105,8 +84,7 @@ async def test_sign_in_with_the_default_http_client(
     if claims_from_userinfo:
         local_idp.claims.update(email=None, name=None)
     provider = Provider(make_config(issuer=local_idp.issuer))
-    transport = httpx2.ASGITransport(app=make_app(provider))
-    async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
+    async with open_browser(make_app(provider)) as c:
         response = await c.get("/auth/login")
         assert response.status_code == 302
         response = await c.get(local_idp.authorize(response.headers["location"]))
