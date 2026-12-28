@@ -29,8 +29,14 @@ When fastgate loads the provider metadata, it:
 
 - Checks that the issuer in the metadata is the issuer in your configuration.
 - Refuses an endpoint over plain HTTP if the issuer uses HTTPS. This applies to the authorization
-  endpoint, the token endpoint, the UserInfo endpoint, and the URL of the signing keys. Thus the
-  client secret and the tokens do not go over a connection that is not encrypted.
+  endpoint, the token endpoint, the UserInfo endpoint, and the URL of the signing keys. Thus, with
+  an HTTPS issuer, the client secret and the tokens do not go over a connection that is not
+  encrypted.
+
+fastgate also accepts an issuer that uses plain HTTP, for development. Then it does not require
+HTTPS for the endpoints. If the host of the issuer is not `localhost`, `127.0.0.1`, or `::1`,
+fastgate writes a warning to the logger `fastgate` when you make the `Provider`. A person on the
+network can then read the client secret, replace the signing keys, and sign in as each user.
 
 For the session, fastgate:
 
@@ -58,8 +64,8 @@ The session lives in a signed cookie. This is simple, and it needs no database. 
   with fastgate.
 
 ```{warning}
-Always use HTTPS for a deployed application. Without HTTPS, an attacker on the network can read the
-session cookie.
+Always use HTTPS for a deployed application and for its provider. Without HTTPS, an attacker on the
+network can read the session cookie and the client secret.
 ```
 
 ## Report a Problem
