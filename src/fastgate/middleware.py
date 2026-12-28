@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from fastgate._session import (
     ACTIVITY_SCOPE_KEY,
     APP_SCOPE_KEY,
+    ENDED_SESSION_SCOPE_KEY,
     IDLE_TIMEOUT_SCOPE_KEY,
     MAX_AGE_SCOPE_KEY,
     OWN_SESSION_SCOPE_KEY,
@@ -53,6 +54,7 @@ _SCOPE_KEYS = (
     ACTIVITY_SCOPE_KEY,
     OWN_SESSION_SCOPE_KEY,
     SIGN_INS_SCOPE_KEY,
+    ENDED_SESSION_SCOPE_KEY,
 )
 
 

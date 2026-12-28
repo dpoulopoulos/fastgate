@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from pydantic import ValidationError
-from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.sessions import Session, SessionMiddleware
 from starlette.requests import HTTPConnection, Request
 from starlette.types import Scope
 
@@ -35,6 +35,9 @@ ACTIVITY_SCOPE_KEY = "fastgate.activity"
 # ASGI scope of each request: the session that they belong to, and a dictionary
 # with their values. The middleware saves each of them in a cookie of its own.
 SIGN_INS_SCOPE_KEY = "fastgate.sign_ins"
+# Where `end_invalid_session` puts the session that it removed values from, in
+# the ASGI scope of each request, or `None`. See `delete_ended_session`.
+ENDED_SESSION_SCOPE_KEY = "fastgate.ended_session"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
@@ -208,16 +211,38 @@ def end_invalid_session(scope: Scope) -> None:
     The session middleware calls this for each request, before the route. A
     time limit or a change of the provider ends a session without a request
     of the user. Without this, the values that the application saved for the
-    user stay in the cookie, and the next person at the browser can get them.
+    user are there for the route, and the next person at the browser can get
+    them.
+
+    The removal does not change the cookie. The answer of this request can be
+    late, after the user signed in again, and it would delete the new session.
+    See `delete_ended_session`.
 
     The values of a visitor who did not sign in stay. The sign-ins in
     progress also stay, so that a new sign-in can finish.
     """
     session = scope.get("session")
+    scope[ENDED_SESSION_SCOPE_KEY] = None
     if not isinstance(session, dict) or _KEY not in session:
         return
     if _valid_user(session[_KEY], scope) is None:
-        _remove_values(session)
+        for key in list(session):
+            if not key.startswith(_SIGN_IN_PREFIX):
+                # `del` tells Starlette to send the cookie. This does not.
+                dict.__delitem__(session, key)
+        scope[ENDED_SESSION_SCOPE_KEY] = session
+
+
+def delete_ended_session(connection: HTTPConnection) -> None:
+    """Let this answer save the session, if `end_invalid_session` removed values from it.
+
+    Call this only for an answer that goes out before the route runs, so that
+    it is seldom late. A session with no values deletes the cookie.
+    """
+    session = connection.scope.get("session")
+    # A mounted application with a `SessionMiddleware` of its own has a different session.
+    if connection.scope.get(ENDED_SESSION_SCOPE_KEY) is session and isinstance(session, Session):
+        session.modified = True
 
 
 async def load_user(connection: HTTPConnection) -> User | None:

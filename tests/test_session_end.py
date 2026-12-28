@@ -5,8 +5,9 @@ from typing import Any
 
 import httpx2
 import pytest
-from conftest import Clock, FakeIdP, SignIn, make_app, open_browser
+from conftest import SECRET_KEY, Clock, FakeIdP, SignIn, make_app, open_browser
 from fastapi import Depends, FastAPI, Request
+from starlette.middleware.sessions import SessionMiddleware
 
 from fastgate import Provider, ProviderConfig, current_user
 
@@ -81,15 +82,60 @@ async def test_note_is_gone_after_a_time_limit(
 async def test_cookie_holds_no_values_after_a_time_limit(
     seconds: int, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
 ) -> None:
-    """The first request after the limit deletes the cookie, so the values do not stay there."""
+    """The first 401 after the limit deletes the cookie, so the values do not stay there.
+
+    A public route does not send the cookie, because its answer can be late.
+    """
     await browser.get(await sign_in())
     clock.advance(BEFORE_THE_NOTE)
     await browser.post("/note")
     clock.advance(seconds)
-    assert "__Host-fastgate_session" in browser.cookies
     response = await browser.get("/note")
+    assert "__Host-fastgate_session" not in response.headers.get("set-cookie", "")
+    assert "__Host-fastgate_session" in browser.cookies
+    response = await browser.get("/me")
+    assert response.status_code == 401
     assert "__Host-fastgate_session=null;" in response.headers["set-cookie"]
     assert "__Host-fastgate_session" not in browser.cookies
+
+
+@LIMITS
+async def test_401_after_a_time_limit_keeps_a_sign_in_in_progress(
+    seconds: int, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """The deletion of the values does not stop a sign-in that the user already started."""
+    await browser.get(await sign_in())
+    clock.advance(BEFORE_THE_NOTE)
+    await browser.post("/note")
+    clock.advance(seconds)
+    callback_url = await sign_in()
+    assert (await browser.get("/me")).status_code == 401
+    assert "__Host-fastgate_session" not in browser.cookies
+    assert (await browser.get(callback_url)).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+    assert (await browser.get("/note")).json()["note"] is None
+
+
+async def test_401_of_a_mounted_session_does_not_send_its_cookie(
+    app: FastAPI,
+    provider: Provider,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+) -> None:
+    """The end of the outer session does not change the session of a mounted application."""
+    admin = make_app_with_note(provider)
+    admin.user_middleware.clear()
+    admin.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, https_only=True)
+    app.mount("/admin", admin)
+    await browser.get(await sign_in())
+    await browser.post("/admin/cart")
+    clock.advance(IDLE_TIMEOUT + 1)
+    response = await browser.get("/admin/me")
+    assert response.status_code == 401
+    assert not any(
+        header.startswith("session=") for header in response.headers.get_list("set-cookie")
+    )
 
 
 async def test_note_stays_while_the_session_is_live(

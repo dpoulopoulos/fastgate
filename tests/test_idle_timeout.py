@@ -341,11 +341,13 @@ async def test_new_sign_in_deletes_the_activity_cookie_of_the_old_session(
 async def test_end_of_the_idle_timeout_deletes_the_activity_cookie(
     browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
 ) -> None:
-    """The first request after the idle timeout removes the two cookies."""
+    """The first request deletes the activity cookie, and the first 401 the session cookie."""
     await browser.get(await sign_in())
     clock.advance(IDLE_TIMEOUT + 1)
     await browser.get("/")
     assert activity_cookies(browser) == {}
+    assert "__Host-fastgate_session" in browser.cookies
+    assert (await browser.get("/me")).status_code == 401
     assert "__Host-fastgate_session" not in browser.cookies
 
 

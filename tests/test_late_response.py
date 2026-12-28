@@ -205,6 +205,59 @@ async def test_slow_request_is_activity_until_it_ends(
     assert (await browser.get("/cart")).json() == {"cart": "book"}
 
 
+# One time limit for each value of `idle_timeout`: the idle timeout, or the
+# eight hours, which are shorter than this `max_age`.
+AFTER_A_LIMIT = pytest.mark.parametrize(
+    ("idle_timeout", "max_age", "seconds"),
+    [(IDLE_TIMEOUT, 8 * 60 * 60, 1000), (None, 10 * 60 * 60, 8 * 60 * 60 + 1)],
+    ids=["idle timeout", "eight hours"],
+)
+
+
+@AFTER_A_LIMIT
+async def test_late_answer_of_an_ended_session_does_not_delete_a_new_one(
+    seconds: int,
+    clock: Clock,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_request: StartSlowRequest,
+) -> None:
+    """A user who signs in again while a slow request runs stays signed in.
+
+    The request starts after a time limit ended the old session. The clock is
+    the first fixture, so that the sign-in already uses it.
+    """
+    await browser.get(await sign_in())
+    clock.advance(seconds)
+    late_answer = await start_slow_request()
+    await browser.get(await sign_in())
+    assert (await browser.get("/me")).status_code == 200
+    await late_answer()
+    assert (await browser.get("/me")).status_code == 200
+
+
+@AFTER_A_LIMIT
+async def test_late_answer_of_an_ended_session_does_not_stop_a_new_sign_in(
+    seconds: int,
+    clock: Clock,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    start_slow_request: StartSlowRequest,
+) -> None:
+    """A user who is at the provider while a slow request answers can finish the sign-in.
+
+    The request starts after a time limit ended the old session. The clock is
+    the first fixture, so that the sign-in already uses it.
+    """
+    await browser.get(await sign_in())
+    clock.advance(seconds)
+    late_answer = await start_slow_request()
+    callback_url = await sign_in()
+    await late_answer()
+    assert (await browser.get(callback_url)).status_code == 303
+    assert (await browser.get("/me")).status_code == 200
+
+
 @pytest.mark.parametrize("max_age", [1200])
 async def test_session_that_reaches_max_age_during_a_request_is_not_renewed(
     clock: Clock, browser: httpx2.AsyncClient, late_answer: LateAnswer
