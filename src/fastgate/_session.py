@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterable, Iterator
 
 from pydantic import ValidationError
+from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection, Request
 from starlette.types import Scope
 
@@ -32,6 +33,10 @@ ACTIVITY_SCOPE_KEY = "fastgate.activity"
 # Where the session middleware of fastgate puts the application that it
 # belongs to. A mounted sub-application has a different `scope["app"]`.
 APP_SCOPE_KEY = "fastgate.app"
+# Where the session middleware of fastgate puts its session, in the ASGI scope
+# of each request. A mounted application with a `SessionMiddleware` of its own
+# puts a different one in `scope["session"]`.
+OWN_SESSION_SCOPE_KEY = "fastgate.session"
 # Where `_configured_clients` keeps its result for one request, in the ASGI
 # scope: the application that it searched, and the clients that it found.
 _CLIENTS_SCOPE_KEY = "fastgate.clients"
@@ -226,8 +231,18 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
     each application. The next request searches again, because an application
     can add routes at any time. Without the session middleware of fastgate,
     the application is `scope["app"]`, which changes in a mounted application.
+
+    A mounted application can have the `SessionMiddleware` of Starlette and
+    fastgate routes. The session is then its own, so the search is in
+    `scope["app"]`. If there are no clients there, the clients of the outer
+    application count, so that not all clients are accepted.
     """
     app = scope.get(APP_SCOPE_KEY) or scope.get("app")
+    own_session = scope.get(OWN_SESSION_SCOPE_KEY)
+    if own_session is not None and scope.get("session") is not own_session:
+        inner = scope.get("app")
+        if next(_clients_of(getattr(inner, "routes", ())), None) is not None:
+            app = inner
     found = scope.get(_CLIENTS_SCOPE_KEY)
     if found is None or found[0] is not app:
         found = (app, frozenset(_clients_of(getattr(app, "routes", ()))))
@@ -239,6 +254,10 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
 def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
     """Find the clients of the fastgate routes, also in routers and mounted applications.
 
+    The search does not go into a mounted application that has its own
+    session. A sign-in there does not sign the user in to the outer
+    application.
+
     Starlette gives the routes of a mounted application in `routes`, but not
     of one inside a middleware. See `_routes_behind`. FastAPI keeps an included
     router in `original_router`. That attribute is not a public API of FastAPI,
@@ -249,20 +268,47 @@ def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
         client = getattr(getattr(route, "endpoint", None), CLIENT_ATTRIBUTE, None)
         if isinstance(client, tuple):
             yield client
+        if _has_own_session(getattr(route, "app", None)):
+            continue
         yield from _clients_of(getattr(route, "routes", None) or _routes_behind(route))
         included = getattr(route, "original_router", None)
         yield from _clients_of(getattr(included, "routes", None) or ())
 
 
+def _has_own_session(app: object) -> bool:
+    """Tell if a mounted application has a `SessionMiddleware` of its own.
+
+    The middleware can be around the application, or one that the application
+    added with `add_middleware`.
+    """
+    for layer in _layers(app):
+        if isinstance(layer, SessionMiddleware):
+            return True
+        for middleware in getattr(layer, "user_middleware", ()):
+            if isinstance(middleware.cls, type) and issubclass(middleware.cls, SessionMiddleware):
+                return True
+    return False
+
+
 def _routes_behind(route: object) -> Iterable[object]:
-    """Return the routes of an application that is mounted inside a middleware.
+    """Return the routes of an application that is mounted inside a middleware."""
+    for layer in _layers(getattr(route, "app", None)):
+        if hasattr(layer, "routes"):
+            return getattr(layer, "routes", None) or ()
+    return ()
+
+
+def _layers(app: object) -> Iterator[object]:
+    """Return an application, then each application that it wraps.
 
     By convention, a middleware keeps the application that it wraps in `app`.
+    Each one comes only one time, so the walk also ends for a circle.
     """
-    app = getattr(route, "app", None)
-    while app is not None and not hasattr(app, "routes"):
+    seen: set[int] = set()
+    while app is not None and id(app) not in seen:
+        seen.add(id(app))
+        yield app
         app = getattr(app, "app", None)
-    return getattr(app, "routes", None) or ()
 
 
 async def clear_user(request: Request) -> None:

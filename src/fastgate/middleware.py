@@ -16,6 +16,7 @@ from fastgate._session import (
     APP_SCOPE_KEY,
     IDLE_TIMEOUT_SCOPE_KEY,
     MAX_AGE_SCOPE_KEY,
+    OWN_SESSION_SCOPE_KEY,
     SESSION_LIFETIME,
     end_invalid_session,
     live_session_id,
@@ -42,6 +43,7 @@ _SCOPE_KEYS = (
     APP_SCOPE_KEY,
     IDLE_TIMEOUT_SCOPE_KEY,
     ACTIVITY_SCOPE_KEY,
+    OWN_SESSION_SCOPE_KEY,
 )
 
 
@@ -128,6 +130,7 @@ class _SessionKeeper:
             if last_seen is not None:
                 activity[started_with] = last_seen
         end_invalid_session(scope)
+        scope[OWN_SESSION_SCOPE_KEY] = scope.get("session")  # A lifespan has none.
         if scope["type"] != "http":
             # A WebSocket connection sends no cookie, so it is not activity.
             await self.app(scope, receive, send)
