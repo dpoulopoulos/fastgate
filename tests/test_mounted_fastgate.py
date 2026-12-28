@@ -10,7 +10,9 @@ import httpx2
 import pytest
 from conftest import Clock, FakeIdP, add_me_route
 from fastapi import FastAPI, Request
+from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse, StreamingResponse
 
 from fastgate import (
     Provider,
@@ -59,6 +61,7 @@ def make_application(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -
         app.include_router(create_router(provider), prefix="/auth")
         add_me_route(app)
         add_cart_routes(app)
+        add_name_routes(app, name)
 
         @app.get("/fail")
         async def fail() -> None:
@@ -80,6 +83,32 @@ def add_cart_routes(app: FastAPI) -> None:
     @app.post("/cart")
     async def add_to_cart(request: Request) -> None:
         request.session["cart"] = ["book"]
+
+
+def add_name_routes(app: FastAPI, name: str) -> None:
+    """Add the routes that save the name of the application, and read it late.
+
+    `/stream` and `/task` read the session after the answer started.
+    """
+
+    @app.post("/name")
+    async def save_name(request: Request) -> None:
+        request.session["name"] = name
+
+    @app.get("/stream")
+    async def stream(request: Request) -> StreamingResponse:
+        async def parts() -> AsyncIterator[str]:
+            yield "name: "
+            yield str(request.session.get("name"))
+
+        return StreamingResponse(parts())
+
+    @app.get("/task")
+    async def task(request: Request) -> JSONResponse:
+        def remember() -> None:
+            app.state.name_in_task = request.session.get("name")
+
+        return JSONResponse(None, background=BackgroundTask(remember))
 
 
 @pytest.fixture
@@ -115,6 +144,7 @@ class TestFastgateMountsFastgate:
         app = make_application("main", "", "my-client", outer_timeout)
         panel = make_application("panel", "/panel", "panel-client", panel_timeout)
         app.mount("/panel", panel)
+        app.state.panel = panel
         return app
 
     @pytest.fixture
@@ -148,6 +178,16 @@ class TestFastgateMountsFastgate:
         assert (await browser.get("/panel/me")).status_code == 401
         assert (await browser.get("/me")).status_code == 200
         assert (await browser.get("/cart")).json() == ["book"]
+
+    async def test_panel_reads_its_session_after_the_answer_started(
+        self, app: FastAPI, browser: httpx2.AsyncClient
+    ) -> None:
+        """A stream and a background task of the panel read the session of the panel."""
+        await browser.post("/name")
+        await browser.post("/panel/name")
+        assert (await browser.get("/panel/stream")).text == "name: panel"
+        await browser.get("/panel/task")
+        assert app.state.panel.state.name_in_task == "panel"
 
     @pytest.mark.usefixtures("signed_in_to_main")
     async def test_sign_out_of_the_outer_application_keeps_the_panel_session(
