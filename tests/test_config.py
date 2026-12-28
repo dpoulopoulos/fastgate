@@ -112,6 +112,67 @@ def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) 
         make_config(**{field: value})
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        # A variable that nothing replaced.
+        ("issuer", "https://idp.example.com:${PORT}"),
+        ("issuer", "https://${HOST}/realms/main"),
+        ("issuer", "https://idp.example.com/realms/${REALM}"),
+        ("issuer", "https://$HOST/realms/main"),
+        ("issuer", "https://%HOST%/realms/main"),
+        ("issuer", "https://idp.example.com:$PORT"),
+        ("redirect_uri", "https://app.example.com:${PORT}/auth/callback"),
+        ("redirect_uri", "https://${HOST}/auth/callback"),
+        # A port that is not a number from 1 to 65535.
+        ("issuer", "https://127.0.0.1:99999"),
+        ("issuer", "https://idp.example.com:0"),
+        ("issuer", "https://idp.example.com:http"),
+        ("redirect_uri", "https://app.example.com:99999/auth/callback"),
+        ("redirect_uri", "http://[::1]:99999/auth/callback"),
+        # A fragment.
+        ("redirect_uri", "https://app.example.com/auth/callback#top"),
+        ("redirect_uri", "https://app.example.com/auth/callback#"),
+        ("issuer", "https://idp.example.com/realms/main#top"),
+        # White space inside.
+        ("redirect_uri", "https://app.example.com/auth /callback"),
+        ("redirect_uri", "https://app.example.com/auth\n/callback"),
+        ("redirect_uri", "https://app.example.com/auth\t/callback"),
+        ("redirect_uri", "https://app.example .com/auth/callback"),
+        ("issuer", "https://idp.example.com/realms/my realm"),
+        ("issuer", " https://idp.example.com"),
+        # A host that is not a name or an address.
+        ("issuer", "http://[::1"),
+    ],
+)
+def test_urls_must_be_usable(field: str, value: str, make_config: MakeConfig) -> None:
+    """A URL that no request can use stops the application at startup, with a clear error."""
+    with pytest.raises(ValidationError, match=field) as error:
+        make_config(**{field: value})
+    assert "must be an absolute URL" in str(error.value)
+    assert error.value.error_count() == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://localhost:8080/realms/main",
+        "http://[::1]:8080",
+        "http://[fe80::1%25eth0]:8080",
+        "https://müller.example",
+        "http://key_cloak:8080/realms/a",
+        "https://idp.example.com/realms/main?tenant=a&x=1",
+        "https://idp.example.com/realms/my%20realm",
+        "https://xn--mller-kva.example:8443/",
+        "https://192.0.2.1:65535/callback",
+    ],
+)
+@pytest.mark.parametrize("field", ["issuer", "redirect_uri"])
+def test_correct_urls_stay_accepted(field: str, value: str, make_config: MakeConfig) -> None:
+    """The check does not refuse a local, international, or IPv6 host, and keeps the value."""
+    assert getattr(make_config(**{field: value}), field) == value
+
+
 SECRET = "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34"
 REQUIRED_VARIABLES = {
     "FASTGATE_ISSUER": "https://idp.example.com",
