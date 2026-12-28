@@ -94,7 +94,8 @@ them in memory. You do not restart the application when the provider changes the
 
 - After 24 hours, fastgate reads the two again at the next sign-in.
 - If an ID token has an unknown key ID or a wrong signature, fastgate reads the signing keys again
-  and checks the token one more time. It does this at most one time per minute.
+  and checks the token one more time. It does this at most one time per minute. Other sign-ins that
+  finish during this request wait for it, and also check their tokens with the new keys.
 - If fastgate cannot read one of the signing keys, for example because of an unknown curve, it
   ignores this key and uses the other ones. It writes a warning with the key ID to the logger
   `fastgate`. If it cannot read any key, the answer has the status 502.

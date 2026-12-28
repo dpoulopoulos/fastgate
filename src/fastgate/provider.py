@@ -7,6 +7,7 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+import anyio
 import httpx2
 from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
@@ -32,6 +33,8 @@ _REFRESH_RETRY_INTERVAL = 60
 # The shortest time between two requests for the signing keys that a wrong
 # signature causes, in seconds. Authlib has the same limit for an unknown key ID.
 _KEYS_RETRY_INTERVAL = 60
+# The errors of an ID token check that old signing keys can cause.
+_OLD_KEYS_ERRORS = ("bad_signature", "invalid_key_id")
 # Keys that Authlib adds to its metadata cache. They are not provider metadata.
 _CACHE_KEYS = frozenset({"_loaded_at", "jwks"})
 # The ways that fastgate can send the client secret to the token endpoint, in
@@ -80,6 +83,9 @@ class _OIDCApp(StarletteOAuth2App):
     _keys_requested_at = 0.0
     # The last JWK set that passed the checks of `fetch_jwk_set`.
     _checked_jwk_set: object = None
+    # Set while a request for the signing keys has no answer yet. The event is
+    # set when the request ends.
+    _keys_request: anyio.Event | None = None
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -93,12 +99,15 @@ class _OIDCApp(StarletteOAuth2App):
         return token
 
     async def parse_id_token(self, *args: Any, **kwargs: Any) -> Any:
-        """Validate the ID token. After a wrong signature, try one time with new keys.
+        """Validate the ID token. If the keys can be old, try one time with new keys.
 
         A provider can change its signing key and keep the key ID, or use no
         key ID. Then only the wrong signature shows that the keys are old.
-        The new keys come from the provider, so a token that another person
-        signed stays wrong.
+        Authlib fetches the keys again only for an unknown key ID.
+
+        If a request for the keys is on its way, this waits for its answer,
+        and does not send one more. The new keys come from the provider, so a
+        token that another person signed stays wrong.
 
         Raises:
             OAuthError: If the ID token is not valid, also with the new keys.
@@ -106,10 +115,16 @@ class _OIDCApp(StarletteOAuth2App):
         try:
             return await super().parse_id_token(*args, **kwargs)
         except OAuthError as error:
-            too_soon = time.time() - self._keys_requested_at < _KEYS_RETRY_INTERVAL
-            if error.error != "bad_signature" or too_soon:
+            if error.error not in _OLD_KEYS_ERRORS:
                 raise
-        await self.fetch_jwk_set(force=True)
+            if self._keys_request is not None:
+                await self._keys_request.wait()
+            else:
+                too_soon = time.time() - self._keys_requested_at < _KEYS_RETRY_INTERVAL
+                # For an unknown key ID, Authlib already did what it can.
+                if error.error != "bad_signature" or too_soon:
+                    raise
+                await self.fetch_jwk_set(force=True)
         return await super().parse_id_token(*args, **kwargs)
 
     def _update_server_metadata(self, metadata: object) -> None:
@@ -194,14 +209,26 @@ class _OIDCApp(StarletteOAuth2App):
         The checks run one time for each new set, so the warning about a key
         does not come again at each sign-in.
 
+        While the request is on its way, `parse_id_token` can wait for it.
+        This method itself does not wait: it can call itself, when it starts
+        the refresh of the metadata.
+
         Raises:
             ValueError: If the answer is not a JSON object with a `keys` list,
                 or fastgate can read none of the keys.
         """
         previous = self.server_metadata.get("jwks")
+        request = None
         if force or not previous:
             self._keys_requested_at = time.time()
-        jwk_set: object = await super().fetch_jwk_set(force)
+            if self._keys_request is None:
+                self._keys_request = request = anyio.Event()
+        try:
+            jwk_set: object = await super().fetch_jwk_set(force)
+        finally:
+            if request is not None:
+                self._keys_request = None
+                request.set()
         if jwk_set is self._checked_jwk_set:
             return jwk_set
         keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None

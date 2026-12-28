@@ -525,6 +525,7 @@ name = "fastgate"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "authlib" },
     { name = "fastapi" },
     { name = "httpx2" },
@@ -551,6 +552,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.10.0" },
     { name = "authlib", specifier = ">=1.10.0" },
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "httpx2", specifier = ">=2.18.1" },
