@@ -48,11 +48,22 @@ def idle_timeout(request: pytest.FixtureRequest) -> int | None:
 
 
 @pytest.fixture
-def app(provider: Provider, slow_route: SlowRoute, idle_timeout: int | None) -> FastAPI:
+def max_age() -> int:
+    """Return the lifetime of the session. A test can change it with a parameter."""
+    return 8 * 60 * 60
+
+
+@pytest.fixture
+def app(
+    provider: Provider, slow_route: SlowRoute, max_age: int, idle_timeout: int | None
+) -> FastAPI:
     """Return an application with a slow route that does not use the session."""
     app = FastAPI()
     add_session_middleware(
-        app, secret_key="test-secret-key-with-more-than-32-characters", idle_timeout=idle_timeout
+        app,
+        secret_key="test-secret-key-with-more-than-32-characters",
+        max_age=max_age,
+        idle_timeout=idle_timeout,
     )
     app.include_router(create_router(provider), prefix="/auth")
 
@@ -205,3 +216,17 @@ async def test_slow_request_is_activity_until_it_ends(
     await late_answer()
     assert (await browser.get("/me")).status_code == 200
     assert (await browser.get("/cart")).json() == {"cart": "book"}
+
+
+@pytest.mark.parametrize("max_age", [1200])
+async def test_session_that_reaches_max_age_during_a_request_is_not_renewed(
+    clock: Clock, browser: httpx2.AsyncClient, late_answer: LateAnswer
+) -> None:
+    """The answer of a slow request deletes the cookies of a session that ended while it ran.
+
+    The clock is the first fixture, so that the sign-in already uses it.
+    """
+    clock.advance(1201)
+    await late_answer()
+    assert not any(name.startswith("fastgate_activity_") for name in browser.cookies)
+    assert (await browser.get("/me")).status_code == 401
