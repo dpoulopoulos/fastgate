@@ -40,6 +40,10 @@ Here are the issuer URLs of some common providers:
 | Microsoft Entra ID | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
 | Keycloak | `https://<your-keycloak>/realms/<realm>` |
 
+```{tip}
+For Google, [Sign In with Google](google.md) shows each step in the Google Cloud console.
+```
+
 ## Install fastgate
 
 fastgate is not on PyPI yet. Make a project, then install fastgate from GitHub, together with a
