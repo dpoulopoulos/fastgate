@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -12,6 +13,7 @@ import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
 from conftest import (
+    ISSUER,
     OTHER_KEY,
     ROTATED_KEY,
     SECRET_KEY,
@@ -595,14 +597,32 @@ async def test_callback_with_a_token_that_is_not_a_jwt_is_rejected(
     assert error_of(response) == "decode_error"
 
 
+@pytest.mark.parametrize("algorithms", [["RS256"], ["RS256", "none"], ["none"]])
 async def test_callback_with_an_unsigned_token_is_rejected(
-    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+    algorithms: list[str], idp: FakeIdP, browser: httpx2.AsyncClient
 ) -> None:
-    """An ID token with the algorithm `none` is rejected."""
-    header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode()
-    payload = base64.urlsafe_b64encode(b'{"sub":"user-1"}').rstrip(b"=").decode()
+    """An ID token with the algorithm `none` is rejected, also if the provider lists it."""
+    idp.metadata["id_token_signing_alg_values_supported"] = algorithms
+    location = (await browser.get("/auth/login")).headers["location"]
+    # The token is correct in all but the signature. Without the email and the
+    # name, fastgate asks the UserInfo endpoint, which can also refuse the user.
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER,
+        "sub": "user-1",
+        "aud": "my-client",
+        "exp": now + 300,
+        "iat": now,
+        "nonce": parse_qs(urlsplit(location).query)["nonce"][0],
+        "email": "ada@example.com",
+        "name": "Ada Lovelace",
+    }
+    header, payload = (
+        base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()
+        for part in ({"alg": "none"}, claims)
+    )
     idp.token_response["id_token"] = f"{header}.{payload}."
-    response = await browser.get(await sign_in())
+    response = await browser.get(idp.authorize(location))
     assert response.status_code == 400
     assert error_of(response) == "unsupported_algorithm"
 
