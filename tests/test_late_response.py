@@ -14,6 +14,8 @@ from fastgate import Provider, User, add_session_middleware, create_router, curr
 pytestmark = pytest.mark.anyio
 
 SignIn = Callable[[], Awaitable[str]]
+LateAnswer = Callable[[], Awaitable[None]]
+StartSlowRequest = Callable[[], Awaitable[LateAnswer]]
 
 IDLE_TIMEOUT = 900
 
@@ -75,29 +77,47 @@ def app(provider: Provider, slow_route: SlowRoute, idle_timeout: int | None) -> 
 
 
 @pytest.fixture
+async def start_slow_request(
+    browser: httpx2.AsyncClient, slow_route: SlowRoute
+) -> AsyncIterator[StartSlowRequest]:
+    """Return a function that starts a request to `/slow`.
+
+    That function returns a second one, which lets `/slow` answer, and waits
+    until the browser has the answer.
+    """
+    requests: list[asyncio.Task[httpx2.Response]] = []
+
+    async def _start_slow_request() -> LateAnswer:
+        request = asyncio.create_task(browser.get("/slow"))
+        requests.append(request)
+        await slow_route.started.wait()
+
+        async def _late_answer() -> None:
+            slow_route.release.set()
+            assert (await request).status_code == 200
+
+        return _late_answer
+
+    yield _start_slow_request
+    slow_route.release.set()
+    await asyncio.gather(*requests)
+
+
+@pytest.fixture
 async def late_answer(
-    browser: httpx2.AsyncClient, sign_in: SignIn, slow_route: SlowRoute
-) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    browser: httpx2.AsyncClient, sign_in: SignIn, start_slow_request: StartSlowRequest
+) -> LateAnswer:
     """Sign the user in and start a request to `/slow`.
 
     Returns:
         A function that lets `/slow` answer, and waits until the browser has the answer.
     """
     await browser.get(await sign_in())
-    request = asyncio.create_task(browser.get("/slow"))
-    await slow_route.started.wait()
-
-    async def _late_answer() -> None:
-        slow_route.release.set()
-        assert (await request).status_code == 200
-
-    yield _late_answer
-    slow_route.release.set()
-    await request
+    return await start_slow_request()
 
 
 async def test_late_answer_does_not_undo_a_sign_out(
-    browser: httpx2.AsyncClient, late_answer: Callable[[], Awaitable[None]]
+    browser: httpx2.AsyncClient, late_answer: LateAnswer
 ) -> None:
     """A user who signed out stays signed out."""
     await browser.post("/auth/logout")
@@ -110,7 +130,7 @@ async def test_late_answer_does_not_bring_the_previous_user_back(
     idp: FakeIdP,
     browser: httpx2.AsyncClient,
     sign_in: SignIn,
-    late_answer: Callable[[], Awaitable[None]],
+    late_answer: LateAnswer,
 ) -> None:
     """After a sign-out and a sign-in of a different user, the new user stays."""
     await browser.post("/auth/logout")
@@ -123,7 +143,7 @@ async def test_late_answer_does_not_bring_the_previous_user_back(
 
 
 async def test_late_answer_does_not_stop_a_new_sign_in(
-    browser: httpx2.AsyncClient, sign_in: SignIn, late_answer: Callable[[], Awaitable[None]]
+    browser: httpx2.AsyncClient, sign_in: SignIn, late_answer: LateAnswer
 ) -> None:
     """The values of a sign-in that started in the meantime stay in the session."""
     callback_url = await sign_in()
@@ -132,7 +152,7 @@ async def test_late_answer_does_not_stop_a_new_sign_in(
 
 
 async def test_late_answer_does_not_remove_a_value_of_the_application(
-    browser: httpx2.AsyncClient, late_answer: Callable[[], Awaitable[None]]
+    browser: httpx2.AsyncClient, late_answer: LateAnswer
 ) -> None:
     """A value that a route saved in the meantime stays in the session."""
     await browser.post("/cart")
@@ -141,7 +161,7 @@ async def test_late_answer_does_not_remove_a_value_of_the_application(
 
 
 async def test_late_answer_does_not_move_the_last_activity_back(
-    clock: Clock, browser: httpx2.AsyncClient, late_answer: Callable[[], Awaitable[None]]
+    clock: Clock, browser: httpx2.AsyncClient, late_answer: LateAnswer
 ) -> None:
     """A user who was active after the start of the slow request has the full idle time.
 
