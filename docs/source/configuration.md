@@ -108,9 +108,9 @@ Some things to know:
   routers and in mounted sub-applications.
 - A sub-application can be mounted inside a middleware, for example `CORSMiddleware(api, ...)`. The
   search finds its routes if each middleware keeps the application that it wraps in `app`. A
-  middleware that is a function does not do this. If the application has other fastgate routes,
-  fastgate then refuses the sessions of this sub-application, and its `/login` writes an `ERROR`
-  record to the logger `fastgate`.
+  middleware that is a function does not do this, and the `/login` of the sub-application then writes
+  an `ERROR` record to the logger `fastgate`. If the search finds only other clients, fastgate also
+  refuses the sessions of this sub-application.
 - An application that has no fastgate routes cannot do this check. This is the case for a second
   service that only reads the cookie of the first one. It accepts a session from each issuer and
   each client.
