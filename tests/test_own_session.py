@@ -1,0 +1,199 @@
+"""Tests for a mounted application that has its own session.
+
+The main application is for the staff, and the mounted portal is for the
+customers. The two have the same secret key, which is a mistake of the
+developer that fastgate cannot see.
+"""
+
+from collections.abc import Callable
+
+import httpx2
+import pytest
+from conftest import SECRET_KEY, FakeIdP, add_me_route, make_app, open_browser
+from fastapi import FastAPI
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.routing import Mount
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
+
+pytestmark = pytest.mark.anyio
+
+MountPortal = Callable[..., None]
+
+
+@pytest.fixture
+def portal(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> FastAPI:
+    """Return the portal with its own client, but with no session middleware yet."""
+    config = make_config(
+        client_id="portal-client", redirect_uri="https://app.example.com/portal/auth/callback"
+    )
+    portal = FastAPI()
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    portal.include_router(create_router(provider), prefix="/auth")
+    add_me_route(portal)
+    return portal
+
+
+def add_fastgate_session(app: FastAPI, portal: FastAPI, idle_timeout: int | None) -> None:
+    """Mount a portal that calls `add_session_middleware`."""
+    add_session_middleware(
+        portal, secret_key=SECRET_KEY, cookie_name="portal", idle_timeout=idle_timeout
+    )
+    app.mount("/portal", portal)
+
+
+def add_fastgate_session_behind_cors(
+    app: FastAPI, portal: FastAPI, idle_timeout: int | None
+) -> None:
+    """Mount that portal inside a middleware."""
+    add_session_middleware(
+        portal, secret_key=SECRET_KEY, cookie_name="portal", idle_timeout=idle_timeout
+    )
+    app.mount("/portal", CORSMiddleware(portal, allow_origins=["https://ui.example.com"]))
+
+
+def starlette_session(app: ASGIApp) -> SessionMiddleware:
+    """Wrap an application in the `SessionMiddleware` of Starlette."""
+    return SessionMiddleware(
+        app, secret_key=SECRET_KEY, session_cookie="__Host-portal_session", https_only=True
+    )
+
+
+def add_starlette_session(app: FastAPI, portal: FastAPI, idle_timeout: int | None) -> None:
+    """Mount a portal that adds the middleware of Starlette with `add_middleware`."""
+    portal.add_middleware(
+        SessionMiddleware,
+        secret_key=SECRET_KEY,
+        session_cookie="__Host-portal_session",
+        https_only=True,
+    )
+    app.mount("/portal", portal)
+
+
+def wrap_in_starlette_session(app: FastAPI, portal: FastAPI, idle_timeout: int | None) -> None:
+    """Mount a portal inside the middleware of Starlette."""
+    app.mount("/portal", starlette_session(portal))
+
+
+def mount_with_starlette_session(app: FastAPI, portal: FastAPI, idle_timeout: int | None) -> None:
+    """Give the middleware of Starlette to the mount."""
+    middleware = Middleware(
+        SessionMiddleware,
+        secret_key=SECRET_KEY,
+        session_cookie="__Host-portal_session",
+        https_only=True,
+    )
+    app.router.routes.append(Mount("/portal", app=portal, middleware=[middleware]))
+
+
+@pytest.fixture(
+    params=[
+        add_fastgate_session,
+        add_fastgate_session_behind_cors,
+        add_starlette_session,
+        wrap_in_starlette_session,
+        mount_with_starlette_session,
+    ]
+)
+def mount_portal(request: pytest.FixtureRequest) -> MountPortal:
+    """Return each way to mount a portal with its own session."""
+    mount: MountPortal = request.param
+    return mount
+
+
+async def sign_in(idp: FakeIdP, browser: httpx2.AsyncClient, prefix: str) -> None:
+    """Sign the user in to the application at a path."""
+    response = await browser.get(f"{prefix}/auth/login")
+    callback = await browser.get(idp.authorize(response.headers["location"]))
+    assert callback.status_code == 303
+
+
+def rename_portal_cookies(browser: httpx2.AsyncClient) -> None:
+    """Give the cookies of the portal the names of the cookies of the main application."""
+    cookies = {cookie.name: cookie.value for cookie in browser.cookies.jar}
+    browser.cookies.clear()
+    for name, value in cookies.items():
+        renamed = name.replace("__Host-portal_", "__Host-fastgate_")
+        assert value is not None
+        browser.cookies.set(renamed, value, domain="app.example.com")
+
+
+async def assert_customer_stays_in_the_portal(idp: FakeIdP, app: FastAPI) -> None:
+    """Sign a customer in to the portal, then rename the cookies of the portal."""
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "/portal")
+        assert (await c.get("/portal/me")).status_code == 200
+        rename_portal_cookies(c)
+        assert (await c.get("/me")).status_code == 401
+
+
+async def test_customer_cannot_use_the_main_application(
+    idp: FakeIdP, provider: Provider, portal: FastAPI, mount_portal: MountPortal
+) -> None:
+    """A customer who renames the cookies of the portal is not a user of the main application."""
+    app = make_app(provider)
+    mount_portal(app, portal, None)
+    await assert_customer_stays_in_the_portal(idp, app)
+
+
+@pytest.mark.parametrize("mount", [add_fastgate_session, add_fastgate_session_behind_cors])
+async def test_customer_cannot_use_the_main_application_with_an_idle_timeout(
+    mount: MountPortal, idp: FakeIdP, provider: Provider, portal: FastAPI
+) -> None:
+    """The renamed activity cookie of the portal does not help the customer."""
+    app = make_app(provider, idle_timeout=900)
+    mount(app, portal, 900)
+    await assert_customer_stays_in_the_portal(idp, app)
+
+
+async def test_service_without_routes_accepts_its_users_after_it_mounts_a_portal(
+    idp: FakeIdP, provider: Provider, portal: FastAPI, mount_portal: MountPortal
+) -> None:
+    """The service only reads the cookie, so the portal does not change its users."""
+    service = FastAPI()
+    add_session_middleware(service, secret_key=SECRET_KEY)
+    add_me_route(service)
+    mount_portal(service, portal, None)
+    async with open_browser(make_app(provider)) as staff:
+        await sign_in(idp, staff, "")
+        async with open_browser(service, cookies=staff.cookies) as c:
+            assert (await c.get("/me")).status_code == 200
+
+
+@pytest.mark.parametrize("behind_cors", [False, True])
+async def test_mounted_application_without_a_session_shares_the_main_one(
+    behind_cors: bool, idp: FakeIdP, provider: Provider, portal: FastAPI
+) -> None:
+    """A sign-in at the mounted application also counts in the main one."""
+    app = make_app(provider)
+    mounted = CORSMiddleware(portal, allow_origins=[]) if behind_cors else portal
+    app.mount("/portal", mounted)
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "/portal")
+        assert (await c.get("/me")).status_code == 200
+        assert (await c.get("/portal/me")).status_code == 200
+
+
+class Loop:
+    """A middleware that keeps itself as the application that it wraps."""
+
+    def __init__(self) -> None:
+        """Wrap itself."""
+        self.app = self
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer nothing. No test sends a request here."""
+
+
+async def test_search_ends_for_a_middleware_that_wraps_itself(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """The search for the clients does not loop forever."""
+    app = make_app(provider)
+    app.mount("/loop", Loop())
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "")
+        assert (await c.get("/me")).status_code == 200
