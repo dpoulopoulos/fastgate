@@ -26,7 +26,9 @@ from fastgate._session import (
 _COOKIE_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 # With the `Secure` flag, the names of the two cookies start with this prefix.
 # A browser accepts such a name only for a cookie that is `Secure`, has
-# `Path=/`, and has no `Domain`. Thus a different subdomain cannot set it.
+# `Path=/`, and has no `Domain`. Thus a different subdomain cannot set it. It
+# can set a name that only Starlette reads as this one, so fastgate removes
+# such a cookie. See `_without_disguised_names`.
 _HOST_PREFIX = "__Host-"
 # The shortest secret key that fastgate accepts, in characters. A visitor
 # gets a signed cookie from the sign-in route, and can test guesses of a
@@ -206,6 +208,11 @@ class _SessionMiddleware(SessionMiddleware):
         outer one are in the scope again. Thus the middleware of the outer
         application saves its own session.
         """
+        if "headers" in scope:
+            scope["headers"] = [
+                (name, _without_disguised_names(value) if name == b"cookie" else value)
+                for name, value in scope["headers"]
+            ]
         outer = {key: scope[key] for key in _SCOPE_KEYS if key in scope}
         scope[MAX_AGE_SCOPE_KEY] = self.max_age
         scope[APP_SCOPE_KEY] = scope.get("app")
@@ -310,6 +317,23 @@ def add_session_middleware(
         same_site="lax",
         https_only=https_only,
     )
+
+
+def _without_disguised_names(cookies: bytes) -> bytes:
+    """Remove each cookie with a name that Starlette reads as a different name.
+
+    Starlette removes all that is white space for Python from the ends of a
+    name, for example the byte 0xA0. For a browser, only the space and the tab
+    are white space. Thus a different subdomain can set the name of the session
+    cookie with that byte before it, and Starlette reads the session cookie. An
+    error would let that subdomain lock the user out, so the cookie is ignored.
+    """
+
+    def is_honest(cookie: bytes) -> bool:
+        name = cookie.partition(b"=")[0].strip(b" \t").decode("latin-1")
+        return name == name.strip()
+
+    return b";".join(cookie for cookie in cookies.split(b";") if is_honest(cookie))
 
 
 def _cookie_name(name: str, https_only: bool) -> str:
