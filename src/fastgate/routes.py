@@ -124,8 +124,9 @@ def create_router(
     async def logout(request: Request) -> RedirectResponse:
         """Sign the user out of this application.
 
-        The route accepts only `POST`. The cookie is `SameSite=Lax`, so another
-        site cannot sign the user out. The user stays signed in at the provider.
+        The route accepts only `POST`. The cookie is `SameSite=Lax`, so a form
+        on another site cannot sign the user out. A form on a different
+        subdomain of the same site can. The user stays signed in at the provider.
         """
         await clear_user(request)
         return RedirectResponse(after_logout, status_code=303)

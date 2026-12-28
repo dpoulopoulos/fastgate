@@ -188,8 +188,12 @@ Send the user to the sign-in route with a link:
 
 ## Sign Out
 
-The sign-out route accepts only `POST`. Thus a link on another site cannot sign the user out. Use a
-form:
+The sign-out route accepts only `POST`, and the session cookie is `SameSite=Lax`. Thus a link or a
+form on another site cannot sign the user out. A form on a
+[different subdomain](#forms-on-a-different-subdomain) of your site can. The user can then sign in
+again, and the form gives no access to the account.
+
+Use a form:
 
 ```html
 <form method="post" action="/auth/logout">
