@@ -8,7 +8,7 @@ import httpcore2
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
-from conftest import FakeIdP, make_app, open_browser
+from conftest import Clock, FakeIdP, make_app, open_browser
 
 from fastgate import Provider, ProviderConfig
 
@@ -379,3 +379,48 @@ def test_provider_makes_its_tls_context_one_time(
 def test_provider_makes_no_tls_context_for_the_transport_of_the_caller(provider: Provider) -> None:
     """The transport of the caller has its own TLS settings."""
     assert "verify" not in provider.client.client_kwargs
+
+
+@pytest.mark.parametrize(("options", "seconds"), [({}, 5.0), ({"timeout": 30}, 30)])
+async def test_each_request_to_the_provider_has_the_timeout(
+    idp: FakeIdP,
+    make_config: Callable[..., ProviderConfig],
+    clock: Clock,
+    options: dict[str, Any],
+    seconds: float,
+) -> None:
+    """The discovery, token, key, and UserInfo requests have the limit, also at a refresh."""
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return idp.handle(request)
+
+    # Without an email in the ID token, fastgate asks the UserInfo endpoint.
+    idp.claims = {"email": None}
+    provider = Provider(make_config(), transport=httpx2.MockTransport(handle), **options)
+    async with open_browser(make_app(provider)) as browser:
+        login = await browser.get("/auth/login")
+        response = await browser.get(idp.authorize(login.headers["location"]))
+        assert response.status_code == 303
+        clock.advance(24 * 60 * 60)
+        await browser.get("/auth/login")
+    assert [str(request.url) for request in requests] == [
+        idp.discovery_url,
+        idp.token_url,
+        idp.jwks_url,
+        idp.userinfo_url,
+        idp.discovery_url,
+        idp.jwks_url,
+    ]
+    limits = dict.fromkeys(["connect", "read", "write", "pool"], seconds)
+    assert [request.extensions["timeout"] for request in requests] == [limits] * len(requests)
+
+
+@pytest.mark.parametrize("timeout", [0, -1.0, float("nan")])
+def test_timeout_that_is_not_more_than_zero_is_refused(
+    make_config: Callable[..., ProviderConfig], timeout: float
+) -> None:
+    """With such a limit, each request to the provider would fail."""
+    with pytest.raises(ValueError, match="timeout"):
+        Provider(make_config(), timeout=timeout)

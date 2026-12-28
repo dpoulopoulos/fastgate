@@ -407,6 +407,7 @@ class Provider:
         config: ProviderConfig,
         *,
         transport: httpx2.AsyncBaseTransport | None = None,
+        timeout: float = 5.0,
     ) -> None:
         """Register the provider with Authlib. This does no network request.
 
@@ -422,7 +423,16 @@ class Provider:
                 for a private CA, a proxy, or retries. Tests use it to mock the
                 provider. fastgate does not close it. You own the transport,
                 so close it when the application stops.
+            timeout: The limit for each step of a request to the provider, in
+                seconds, for example for the connection or the wait for data.
+                It is not a limit for the full request or the full sign-in.
+
+        Raises:
+            ValueError: If the timeout is not more than zero.
         """
+        # `not >` also refuses NaN.
+        if not timeout > 0:
+            raise ValueError("timeout must be more than zero.")
         _warn_about_remote_http(config.issuer)
         self.config = config
         client_kwargs: dict[str, Any] = {
@@ -433,6 +443,7 @@ class Provider:
             # before its end. fastgate uses the token immediately and then
             # drops it, so a token that lives for a short time is still good.
             "leeway": 0,
+            "timeout": timeout,
         }
         if transport is not None:
             client_kwargs["transport"] = _SharedTransport(transport)
