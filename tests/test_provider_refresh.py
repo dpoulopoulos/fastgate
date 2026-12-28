@@ -1,5 +1,6 @@
 """Tests for the refresh of the provider metadata and the signing keys."""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -149,6 +150,38 @@ async def test_sign_in_works_when_the_provider_gives_no_metadata_at_the_refresh(
     assert (await browser.get(await sign_in())).status_code == 303
 
 
+async def test_keys_request_that_fails_at_the_refresh_is_logged_as_a_warning(
+    idp: FakeIdP, provider: Provider, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The operator can see that the keys are old, also if the discovery request worked."""
+    await provider.signing_keys()
+    clock.advance(DAY)
+    idp.responses[idp.jwks_url] = httpx2.Response(503)
+    await provider.metadata()
+    (record,) = caplog.records
+    assert record.name == "fastgate"
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], httpx2.HTTPStatusError)
+
+
+async def test_only_one_visitor_starts_the_refresh(
+    idp: FakeIdP, provider: Provider, browser: httpx2.AsyncClient, clock: Clock
+) -> None:
+    """The other visitors do not wait for a slow provider, and send it no requests."""
+
+    async def slow_provider(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(0.05)
+        return idp.handle(request)
+
+    await browser.get("/auth/login")
+    clock.advance(DAY)
+    provider.client.client_kwargs["transport"] = httpx2.MockTransport(slow_provider)
+    responses = await asyncio.gather(*(browser.get("/auth/login") for _ in range(20)))
+    assert [response.status_code for response in responses] == [302] * 20
+    assert idp.calls == [idp.discovery_url, idp.discovery_url]
+
+
 async def test_failed_refresh_is_tried_again_after_one_minute(
     idp: FakeIdP, provider: Provider, clock: Clock
 ) -> None:
@@ -258,6 +291,17 @@ async def test_keys_are_not_fetched_again_before_one_minute(
     response = await browser.get(await sign_in())
     assert response.status_code == 400
     assert response.json()["detail"]["error"] == "bad_signature"
+    assert idp.calls.count(idp.jwks_url) == 1
+
+
+async def test_wrong_claim_does_not_make_fastgate_fetch_the_keys_again(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """New keys cannot correct a token for another client, so only a wrong signature does this."""
+    assert (await browser.get(await sign_in())).status_code == 303
+    clock.advance(120)
+    idp.claims["aud"] = "other-client"
+    assert (await browser.get(await sign_in())).status_code == 400
     assert idp.calls.count(idp.jwks_url) == 1
 
 
