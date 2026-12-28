@@ -6,14 +6,14 @@ from datetime import timedelta
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, FakeIdP, SignIn, open_browser
-from fastapi import FastAPI
+from conftest import SECRET_KEY, FakeIdP, SignIn, make_app, open_browser
+from fastapi import FastAPI, Request
 from pydantic import SecretBytes, SecretStr
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fastgate import add_session_middleware
+from fastgate import Provider, add_session_middleware
 
 pytestmark = pytest.mark.anyio
 
@@ -98,6 +98,49 @@ async def test_cookie_of_another_subdomain_does_not_replace_the_session(
     response = await browser.get("/me", headers={"cookie": cookies})
 
     assert response.json()["id"] == "user-1"
+
+
+# Two bytes that are white space for Python, and not for a browser.
+@pytest.mark.parametrize("space", [b"\xa0", b"\x85"], ids=["0xA0", "0x85"])
+@pytest.mark.parametrize("idle_timeout", [None, 900], ids=["no idle timeout", "idle timeout"])
+async def test_disguised_cookie_does_not_replace_the_session(
+    provider: Provider, idp: FakeIdP, idle_timeout: int | None, space: bytes
+) -> None:
+    """A different subdomain can set a name that only looks like `__Host-` to Starlette."""
+    app = make_app(provider, idle_timeout=idle_timeout)
+
+    async def cookies_of(user: str) -> list[bytes]:
+        idp.claims = idp.userinfo = {"sub": user}
+        async with open_browser(app) as client:
+            response = await client.get("/auth/login")
+            await client.get(idp.authorize(response.headers["location"]))
+            return [f"{name}={value}".encode() for name, value in client.cookies.items()]
+
+    user = await cookies_of("user-1")
+    attacker = [space + cookie for cookie in await cookies_of("attacker")]
+    assert len(user) == len(attacker) == (1 if idle_timeout is None else 2)
+
+    async with open_browser(app) as client:
+        response = await client.get("/me", headers={b"cookie": b"; ".join(user + attacker)})
+        assert response.json()["id"] == "user-1"
+        client.cookies.clear()
+        response = await client.get("/me", headers={b"cookie": b"; ".join(attacker)})
+        assert response.status_code == 401
+
+
+async def test_disguised_cookie_does_not_remove_the_other_cookies() -> None:
+    """The application still gets each cookie with a normal name."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key=SECRET_KEY)
+
+    @app.get("/cookies")
+    async def cookies(request: Request) -> dict[str, str]:
+        return request.cookies
+
+    async with open_browser(app) as client:
+        header = b"a=1; \xa0__Host-fastgate_session=x;b=\xa02=3; c"
+        response = await client.get("/cookies", headers={b"cookie": header})
+    assert response.json() == {"a": "1", "b": "2=3", "": "c"}
 
 
 @pytest.mark.parametrize(
