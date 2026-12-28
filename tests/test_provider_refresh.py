@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 
+import anyio
 import httpx2
 import pytest
 from conftest import (
@@ -290,3 +291,85 @@ async def test_keys_request_that_fails_after_a_wrong_signature_is_a_bad_gateway(
     assert statuses == [502, 400]
     assert idp.calls.count(idp.jwks_url) == 2
     assert (await browser.get("/me")).status_code == 401
+
+
+async def sign_ins_at_the_same_moment(
+    idp: FakeIdP, make_browser: Callable[[], httpx2.AsyncClient], count: int = 10
+) -> list[httpx2.Response]:
+    """Let `count` users finish a sign-in at once, and return the callback answers."""
+    responses: list[httpx2.Response] = []
+    browsers = [make_browser() for _ in range(count)]
+    callback_urls = [
+        idp.authorize((await browser.get("/auth/login")).headers["location"])
+        for browser in browsers
+    ]
+
+    async def finish(browser: httpx2.AsyncClient, url: str) -> None:
+        responses.append(await browser.get(url))
+
+    async with anyio.create_task_group() as task_group:
+        for browser, url in zip(browsers, callback_urls, strict=True):
+            task_group.start_soon(finish, browser, url)
+    for browser in browsers:
+        await browser.aclose()
+    return responses
+
+
+def delay_the_keys(idp: FakeIdP, provider: Provider) -> None:
+    """Answer a keys request only after each other request can go no further."""
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == idp.jwks_url:
+            await anyio.wait_all_tasks_blocked()
+        return idp.handle(request)
+
+    provider.client.client_kwargs["transport"] = httpx2.MockTransport(handle)
+
+
+@pytest.mark.parametrize(
+    ("old_key", "new_key"),
+    [(SIGNING_KEY, ROTATED_KEY), (SIGNING_KEY, OTHER_KEY), (NO_KID_KEY, OTHER_NO_KID_KEY)],
+    ids=["new key ID", "same key ID", "no key ID"],
+)
+async def test_sign_ins_at_the_same_moment_work_after_a_key_change(
+    old_key: RSAKey,
+    new_key: RSAKey,
+    idp: FakeIdP,
+    provider: Provider,
+    make_browser: Callable[[], httpx2.AsyncClient],
+    clock: Clock,
+) -> None:
+    """The sign-ins wait for the request for the new keys, which is sent only one time."""
+    idp.use_key(old_key)
+    await sign_ins_at_the_same_moment(idp, make_browser, count=1)
+    delay_the_keys(idp, provider)
+    idp.use_key(new_key)
+    clock.advance(60)
+    responses = await sign_ins_at_the_same_moment(idp, make_browser)
+    assert [response.status_code for response in responses] == [303] * 10
+    assert idp.calls.count(idp.jwks_url) == 2
+
+
+@pytest.mark.parametrize(
+    ("new_key", "error"),
+    [(ROTATED_KEY, "invalid_key_id"), (OTHER_KEY, "bad_signature")],
+    ids=["new key ID", "same key ID"],
+)
+async def test_sign_ins_that_wait_do_not_repeat_a_keys_request_that_fails(
+    new_key: RSAKey,
+    error: str,
+    idp: FakeIdP,
+    provider: Provider,
+    make_browser: Callable[[], httpx2.AsyncClient],
+    clock: Clock,
+) -> None:
+    """One sign-in gets the failure of the request. The others check the old keys."""
+    await sign_ins_at_the_same_moment(idp, make_browser, count=1)
+    delay_the_keys(idp, provider)
+    idp.use_key(new_key)
+    idp.responses[idp.jwks_url] = httpx2.Response(503)
+    clock.advance(60)
+    responses = await sign_ins_at_the_same_moment(idp, make_browser)
+    assert sorted(response.status_code for response in responses) == [400] * 9 + [502]
+    assert {r.json()["detail"]["error"] for r in responses if r.status_code == 400} == {error}
+    assert idp.calls.count(idp.jwks_url) == 2
