@@ -145,6 +145,7 @@ add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"])
 | `max_age` | `28800` (8 hours) | The lifetime of the session, in whole seconds, from the sign-in. No later request makes it longer. |
 | `idle_timeout` | `None` (no idle timeout) | The longest time between two requests of a signed-in user, in whole seconds. After that time with no request, the user is signed out. |
 | `https_only` | `True` | Set the `Secure` flag on the cookie. Turn this off only for local development on plain HTTP. It also sets the [names of the cookies](#cookie-names). |
+| `cookie_name` | `"fastgate"` | The part of the [names of the cookies](#cookie-names) that is specific to your application. Set it when more than one application that uses fastgate runs on one host. |
 
 `max_age` and `idle_timeout` are whole numbers of seconds (`int`), larger than zero. For another
 value, `add_session_middleware` raises an error: a `TypeError` for a value that is not an `int`, for
@@ -173,7 +174,8 @@ Some things to know about the session:
 
 ### Cookie Names
 
-The names of the cookies of fastgate depend on `https_only`:
+The names of the cookies of fastgate depend on `cookie_name` and `https_only`. With the default
+`cookie_name`, they are:
 
 | Cookie | `https_only=True` (default) | `https_only=False` |
 | --- | --- | --- |
@@ -189,6 +191,23 @@ Earlier versions of fastgate used the names with no prefix also with HTTPS. When
 users are signed out one time. If something else reads or names the cookie, for example a second
 service, a proxy, or a test, change it to the new name. A second service that uses fastgate must
 update at the same time, with the same `https_only` value.
+
+Give each application its own `cookie_name` when two or more applications that use fastgate run on
+one host, for example on two ports of `localhost`, or under two paths of one domain. A browser
+[does not separate the cookies of two ports](https://www.rfc-editor.org/rfc/rfc6265#section-8.5),
+and the cookies of fastgate have `Path=/`. With the same name, each application thus replaces the
+session of the other one, and the user is signed out. Applications on two different subdomains do
+not need this.
+
+```python
+add_session_middleware(app, secret_key=os.environ["SESSION_SECRET"], cookie_name="reports")
+```
+
+The names are then `__Host-reports_session` and `__Host-reports_activity_` and the ID of the
+session. The name can have letters, digits, and the characters ``!#$%&'*+-.^_`|~``. For another
+character, `add_session_middleware` raises a `ValueError`. A new name signs out all the users one
+time. A second service that uses fastgate to read the cookie needs the same `cookie_name`, as it
+needs the same `secret_key`.
 
 ### Idle Timeout
 
