@@ -199,6 +199,11 @@ prefix only if it is `Secure`, has `Path=/`, and has no `Domain`. Thus a page on
 subdomain cannot set it for your application, and cannot replace the session of a user. Without the
 `Secure` flag, a browser refuses the prefix, so the names have none.
 
+Starlette removes white space from the name of a cookie, also the bytes `0xA0` and `0x85`, which a
+browser keeps. A different subdomain could use this to disguise its cookie as the session cookie.
+Thus fastgate removes each cookie whose name starts or ends with such a byte from the request. Your
+application does not get these cookies.
+
 Earlier versions of fastgate used the names with no prefix also with HTTPS. When you update, all the
 users are signed out one time. If something else reads or names the cookie, for example a second
 service, a proxy, or a test, change it to the new name. A second service that uses fastgate must
