@@ -49,6 +49,13 @@ NO_KID_KEY = _new_signing_key(None)
 OTHER_NO_KID_KEY = _new_signing_key(None)
 
 
+class _EscapingEncoder(json.JSONEncoder):
+    """Write non-ASCII text as escapes, so that a claim can hold half of an emoji."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**{**options, "ensure_ascii": True})
+
+
 class FakeIdP:
     """A fake OIDC provider that signs users in and counts the requests it receives.
 
@@ -200,11 +207,14 @@ class FakeIdP:
             "name": "Ada Lovelace",
         }
         header = _merge({"alg": "RS256"}, {"kid": self.signing_key.kid})
+        id_token = jwt.encode(
+            header, _merge(claims, self.claims), self.signing_key, encoder_cls=_EscapingEncoder
+        )
         response = {
             "access_token": "access-token-1",
             "token_type": "Bearer",
             "expires_in": 300,
-            "id_token": jwt.encode(header, _merge(claims, self.claims), self.signing_key),
+            "id_token": id_token,
         }
         return httpx2.Response(200, json=_merge(response, self.token_response))
 
@@ -213,7 +223,8 @@ class FakeIdP:
         if request.headers.get("authorization") != "Bearer access-token-1":
             return httpx2.Response(401, json={"error": "invalid_token"})
         claims = {"sub": "user-1", "email": "ada@example.com", "name": "Ada Lovelace"}
-        return httpx2.Response(200, json=_merge(claims, self.userinfo))
+        content = json.dumps(_merge(claims, self.userinfo))
+        return httpx2.Response(200, content=content, headers={"content-type": "application/json"})
 
     def _authenticated_client(self, request: httpx2.Request, form: dict[str, str]) -> str | None:
         """Return the ID of the client that sent the correct secret, or `None`.

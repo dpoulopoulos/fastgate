@@ -972,6 +972,30 @@ async def test_callback_ignores_email_verified_of_userinfo_without_an_email(
     assert user["email_verified"] is None
 
 
+@pytest.mark.parametrize("source", ["ID token", "UserInfo"])
+@pytest.mark.parametrize(
+    ("claim", "expected"), [("name", "Ada \ufffd"), ("email", None)], ids=["name", "email"]
+)
+async def test_callback_signs_in_a_user_with_half_of_an_emoji(
+    claim: str,
+    expected: str | None,
+    source: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """A text that UTF-8 cannot hold does not break the routes that return the user."""
+    if source == "ID token":
+        idp.claims[claim] = "Ada \ud83d"
+    else:
+        idp.claims[claim] = None
+        idp.userinfo[claim] = "Ada \ud83d"
+    assert (await browser.get(await sign_in())).status_code == 303
+    response = await browser.get("/me")
+    assert response.status_code == 200
+    assert response.json() == {**ADA, claim: expected}
+
+
 async def test_callback_rejects_userinfo_of_another_user(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
