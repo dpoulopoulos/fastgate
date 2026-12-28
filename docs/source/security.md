@@ -50,8 +50,9 @@ For the session, fastgate:
 - Keeps the time of the last request in a second signed cookie, if you set an `idle_timeout`. Thus
   an answer to a signed-in user does not send the session again, and a late answer cannot undo a
   sign-out.
-- Accepts a session only from a provider of the application. After you change the provider, the
-  users of the old provider are signed out.
+- Accepts a session only from a provider of the application, with the client ID of the
+  application. After you change the provider or the client ID, the users who are signed in are
+  signed out.
 - Accepts sign-out only with `POST`.
 
 ## What You Must Know
