@@ -249,12 +249,16 @@ The usual causes of `mismatching_state` are:
   sends a cookie only to the host that set it.
 - The application uses plain HTTP with `https_only=True`, the default. A browser does not send a
   `Secure` cookie with plain HTTP.
+- Only with the `SessionMiddleware` of Starlette: the sign-in values made the session cookie too
+  large. A browser ignores a session cookie with more than 4,096 bytes in its name and value. With
+  `add_session_middleware`, each sign-in has a
+  [cookie of its own](configuration.md#sign-ins-in-progress).
 - The user needed more than 10 minutes at the provider.
 - The browser opened the same callback URL again, for example with a reload.
 
 If the browser sent no values of a sign-in in progress, the `error_description` says so and names the
-first two causes. A browser deletes the values after 10 minutes, so the third cause can give this
-text too, and also a forged callback.
+first three causes. A browser deletes the values after 10 minutes, so the fourth cause can give
+this text too, and also a forged callback.
 
 The two routes can answer with these error codes. The status is `502`:
 
@@ -280,7 +284,7 @@ to the logger with the name `fastgate`:
 | Level | When |
 | --- | --- |
 | `ERROR` | The status is `502`. The record has the traceback of the cause, for example a TLS error or a timeout. |
-| `WARNING` | The callback route rejected a sign-in, for example with `bad_signature` or `invalid_client`. Or fastgate could not read the provider metadata again after 24 hours, and continues with the old metadata. |
+| `WARNING` | The callback route rejected a sign-in, for example with `bad_signature` or `invalid_client`. Or fastgate could not read the provider metadata again after 24 hours, and continues with the old metadata. Or a session cookie of `add_session_middleware` is [too large for the browser](configuration.md#your-own-session-values). |
 | `INFO` | The user cancelled the sign-in at the provider (`access_denied`). |
 
 The records do not hold the code, the `state`, a token, or the client secret.

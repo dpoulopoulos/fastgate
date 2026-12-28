@@ -341,8 +341,19 @@ Some things to know about the shared session:
   the start of the request. If such a route is slow, its answer can replace a change that another
   request made in the meantime, for example a sign-out. This is a limit of a session in a cookie.
   Do not write to the session in a slow route.
-- The cookie is signed, not encrypted, and a browser accepts about 4 KB. Keep your values small, and
-  do not put secrets in them.
+- The cookie is signed, not encrypted. Do not put secrets in your values.
+- A browser ignores a cookie with more than 4,096 bytes in its name and value. The change to the
+  session is then lost, and the browser reports no error. Keep your values small.
+  `add_session_middleware` writes a `WARNING` to the logger `fastgate` for each answer with such a
+  session cookie.
+- The user is in the same cookie. A user with very long claims, for example a very long name, can
+  make it too large alone. That visitor cannot sign in: the callback route sends them to the next
+  page as usual, but they are not signed in. Sign-in removes your values first, so the values from
+  before it do not count.
+- With the `SessionMiddleware` of Starlette, the sign-in values are in the session cookie too. A
+  visitor whose values nearly fill the cookie, for example with a large cart, then cannot sign in:
+  the callback route answers with `mismatching_state`. fastgate writes no warning about the size
+  there.
 
 A mounted sub-application can have its own `SessionMiddleware`, for example an admin panel, and a
 request to it keeps the user signed in. Its cookie needs a name that fastgate does not use. The
