@@ -4,14 +4,14 @@ import base64
 import hashlib
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
 from authlib.integrations.starlette_client import OAuthError
-from conftest import OTHER_KEY, ROTATED_KEY, Clock, FakeIdP
+from conftest import OTHER_KEY, ROTATED_KEY, SECRET_KEY, Clock, FakeIdP, SignIn
 from fastapi import FastAPI
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
@@ -55,7 +55,7 @@ async def test_login_sends_the_configured_scopes(
     config = make_config(scopes=("openid", "groups"))
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -127,9 +127,6 @@ async def test_login_without_a_session_middleware_fails_clearly(provider: Provid
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
         with pytest.raises(AssertionError, match="SessionMiddleware"):
             await c.get("/login")
-
-
-SignIn = Callable[[], Awaitable[str]]
 
 
 def error_of(response: httpx2.Response) -> str:
@@ -267,7 +264,7 @@ async def test_login_with_an_issuer_that_differs_only_in_a_slash_is_a_bad_gatewa
     config = make_config(issuer=f"{idp.metadata['issuer']}/")
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -309,7 +306,7 @@ async def test_callback_redirects_to_the_home_page(
 async def test_callback_redirect_can_be_changed(idp: FakeIdP, provider: Provider) -> None:
     """The application selects where the user goes after sign-in."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider, after_login="/dashboard"), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -983,7 +980,7 @@ async def test_callback_does_not_call_userinfo_for_scopes_that_were_not_requeste
     idp.claims.update(email=None, name=None)
     provider = Provider(make_config(scopes=("openid",)), transport=httpx2.MockTransport(idp.handle))
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:
@@ -1101,7 +1098,7 @@ async def test_callback_of_one_provider_refuses_the_sign_in_of_another(
 ) -> None:
     """A sign-in that starts at one provider cannot finish at the callback of another one."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     for prefix, client_id in (("/one", "client-one"), ("/two", "client-two")):
         config = make_config(
             client_id=client_id, redirect_uri=f"https://app.example.com{prefix}/callback"
@@ -1145,7 +1142,7 @@ async def test_logout_redirects_to_the_home_page(
 async def test_logout_redirect_can_be_changed(provider: Provider) -> None:
     """The application selects where the user goes after sign-out."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     app.include_router(create_router(provider, after_logout="/goodbye"), prefix="/auth")
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="https://app.example.com") as c:

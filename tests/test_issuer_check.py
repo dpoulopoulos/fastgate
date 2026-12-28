@@ -1,12 +1,12 @@
 """Tests for the check of the provider that signed the user in."""
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import ISSUER, FakeIdP
+from conftest import ISSUER, SECRET_KEY, FakeIdP, SignIn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
@@ -24,7 +24,6 @@ from fastgate import (
 
 pytestmark = pytest.mark.anyio
 
-SignIn = Callable[[], Awaitable[str]]
 MakeConfig = Callable[..., ProviderConfig]
 
 OTHER_ISSUER = "https://other.example.com"
@@ -41,7 +40,7 @@ def add_me_route(app: FastAPI) -> None:
 def new_app() -> FastAPI:
     """Return an application with the secret key of the `app` fixture, and no routes."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     return app
 
 
@@ -174,7 +173,7 @@ def starlette_app(provider: Provider) -> FastAPI:
     app = FastAPI()
     app.add_middleware(
         SessionMiddleware,
-        secret_key="test-secret-key-with-more-than-32-characters",
+        secret_key=SECRET_KEY,
         session_cookie="fastgate_session",
         https_only=True,
     )
@@ -222,7 +221,7 @@ async def test_one_request_searches_the_routes_at_most_one_time(
     app = FastAPI()
     add_session_middleware(
         app,
-        secret_key="test-secret-key-with-more-than-32-characters",
+        secret_key=SECRET_KEY,
         idle_timeout=idle_timeout,
     )
     app.include_router(create_router(provider), prefix="/auth")

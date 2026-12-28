@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import httpx2
 import pytest
+from conftest import SECRET_KEY, SignIn
 from fastapi import FastAPI
 from pydantic import SecretBytes, SecretStr
 from starlette.middleware.gzip import GZipMiddleware
@@ -16,13 +17,12 @@ from fastgate import add_session_middleware
 pytestmark = pytest.mark.anyio
 
 SetCookieOf = Callable[[FastAPI], Awaitable[str]]
-SignIn = Callable[[], Awaitable[str]]
 
 
 async def test_session_cookie_has_safe_defaults(set_cookie_of: SetCookieOf) -> None:
     """The cookie is `HttpOnly`, `Secure`, and `SameSite=Lax`."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     cookie = await set_cookie_of(app)
     assert "httponly" in cookie
     assert "secure" in cookie
@@ -32,32 +32,28 @@ async def test_session_cookie_has_safe_defaults(set_cookie_of: SetCookieOf) -> N
 async def test_session_cookie_lives_for_eight_hours_by_default(set_cookie_of: SetCookieOf) -> None:
     """The cookie lifetime is the session lifetime."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     assert "max-age=28800" in await set_cookie_of(app)
 
 
 async def test_session_cookie_has_its_own_name(set_cookie_of: SetCookieOf) -> None:
     """The cookie has the name that the documentation gives."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     assert (await set_cookie_of(app)).startswith("fastgate_session=")
 
 
 async def test_secure_flag_can_be_off_for_local_development(set_cookie_of: SetCookieOf) -> None:
     """A local application on plain HTTP can turn the `Secure` flag off."""
     app = FastAPI()
-    add_session_middleware(
-        app, secret_key="test-secret-key-with-more-than-32-characters", https_only=False
-    )
+    add_session_middleware(app, secret_key=SECRET_KEY, https_only=False)
     assert "secure" not in await set_cookie_of(app)
 
 
 async def test_cookie_lifetime_can_be_shorter(set_cookie_of: SetCookieOf) -> None:
     """The application can make the cookie live for a shorter time."""
     app = FastAPI()
-    add_session_middleware(
-        app, secret_key="test-secret-key-with-more-than-32-characters", max_age=900
-    )
+    add_session_middleware(app, secret_key=SECRET_KEY, max_age=900)
     assert "max-age=900" in await set_cookie_of(app)
 
 
@@ -121,22 +117,22 @@ def test_second_session_middleware_is_rejected() -> None:
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="app-secret")
     with pytest.raises(RuntimeError, match="already has a SessionMiddleware"):
-        add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+        add_session_middleware(app, secret_key=SECRET_KEY)
 
 
 def test_session_middleware_cannot_be_added_twice() -> None:
     """A second call is the same mistake as a second middleware."""
     app = FastAPI()
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
     with pytest.raises(RuntimeError, match="already has a SessionMiddleware"):
-        add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+        add_session_middleware(app, secret_key=SECRET_KEY)
 
 
 def test_another_middleware_is_not_a_problem() -> None:
     """Only a second session middleware is refused."""
     app = FastAPI()
     app.add_middleware(GZipMiddleware)
-    add_session_middleware(app, secret_key="test-secret-key-with-more-than-32-characters")
+    add_session_middleware(app, secret_key=SECRET_KEY)
 
 
 OPTIONS = pytest.mark.parametrize("option", ["max_age", "idle_timeout"])
@@ -149,7 +145,7 @@ def test_time_limit_that_is_not_positive_is_rejected(option: str, value: int) ->
     with pytest.raises(ValueError, match=option):
         add_session_middleware(
             FastAPI(),
-            secret_key="test-secret-key-with-more-than-32-characters",
+            secret_key=SECRET_KEY,
             **{option: value},  # type: ignore[arg-type]
         )
 
@@ -165,7 +161,7 @@ def test_time_limit_that_is_not_a_whole_number_is_rejected(option: str, value: o
     with pytest.raises(TypeError, match=option) as error:
         add_session_middleware(
             FastAPI(),
-            secret_key="test-secret-key-with-more-than-32-characters",
+            secret_key=SECRET_KEY,
             **{option: value},  # type: ignore[arg-type]
         )
     assert "int(" in str(error.value)
@@ -176,7 +172,7 @@ def test_max_age_cannot_be_none() -> None:
     with pytest.raises(TypeError, match="max_age"):
         add_session_middleware(
             FastAPI(),
-            secret_key="test-secret-key-with-more-than-32-characters",
+            secret_key=SECRET_KEY,
             max_age=None,  # type: ignore[arg-type]
         )
 
@@ -185,7 +181,7 @@ def test_time_limits_that_are_whole_numbers_are_accepted() -> None:
     """Positive whole numbers of seconds are the correct form."""
     add_session_middleware(
         FastAPI(),
-        secret_key="test-secret-key-with-more-than-32-characters",
+        secret_key=SECRET_KEY,
         max_age=int(timedelta(hours=1).total_seconds()),
         idle_timeout=int(timedelta(minutes=15).total_seconds()),
     )

@@ -13,7 +13,7 @@ from typing import Annotated
 
 import httpx2
 import pytest
-from conftest import FakeIdP
+from conftest import SECRET_KEY, FakeIdP
 from fastapi import Depends, FastAPI
 from starlette.testclient import TestClient
 
@@ -25,8 +25,6 @@ from fastgate import (
     create_router,
     current_user,
 )
-
-SECRET_KEY = "test-secret-key-with-more-than-32-characters"
 
 
 class LocalIdP(FakeIdP):
