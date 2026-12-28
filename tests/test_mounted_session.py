@@ -4,11 +4,15 @@ The mounted application puts its session in the same ASGI scope as the one of
 fastgate.
 """
 
+from collections.abc import AsyncIterator
+
 import httpx2
 import pytest
 from conftest import SignIn, make_app
 from fastapi import FastAPI, Request
+from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse, StreamingResponse
 
 from fastgate import Provider
 
@@ -33,6 +37,21 @@ def make_panel() -> FastAPI:
     async def write(request: Request) -> None:
         request.session["theme"] = "dark"
 
+    @panel.get("/stream")
+    async def stream(request: Request) -> StreamingResponse:
+        async def parts() -> AsyncIterator[str]:
+            yield "theme: "
+            yield str(request.session.get("theme"))
+
+        return StreamingResponse(parts())
+
+    @panel.get("/task")
+    async def task(request: Request) -> JSONResponse:
+        def remember() -> None:
+            panel.state.theme_in_task = request.session.get("theme")
+
+        return JSONResponse(None, background=BackgroundTask(remember))
+
     return panel
 
 
@@ -50,7 +69,8 @@ def app(provider: Provider, request: pytest.FixtureRequest) -> FastAPI:
     async def add_to_cart(request: Request) -> None:
         request.session["cart"] = ["book"]
 
-    app.mount("/panel", make_panel())
+    app.state.panel = make_panel()
+    app.mount("/panel", app.state.panel)
     return app
 
 
@@ -79,3 +99,13 @@ async def test_mounted_application_keeps_its_own_session(
     await signed_in_browser.get("/panel/write")
     await signed_in_browser.get("/me")
     assert (await signed_in_browser.get("/panel/read")).json() == "dark"
+
+
+async def test_mounted_application_reads_its_session_after_the_answer_started(
+    app: FastAPI, signed_in_browser: httpx2.AsyncClient
+) -> None:
+    """A stream and a background task of the mounted application read its own session."""
+    await signed_in_browser.get("/panel/write")
+    assert (await signed_in_browser.get("/panel/stream")).text == "theme: dark"
+    await signed_in_browser.get("/panel/task")
+    assert app.state.panel.state.theme_in_task == "dark"
