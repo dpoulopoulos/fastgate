@@ -43,7 +43,8 @@ For the session, fastgate:
 - Sets the cookie flags `HttpOnly`, `Secure`, and `SameSite=Lax`.
 - Signs the cookie, so that a user cannot change it.
 - With HTTPS, starts the name of each cookie with `__Host-`. Thus a page on a different subdomain
-  cannot set the cookie, and cannot replace the session of a user.
+  cannot set the cookie, and cannot replace the session of a user. fastgate also ignores a cookie
+  whose name only looks like this after Starlette removes white space from it.
 - Ends each session at a fixed time after sign-in: after `max_age`, and at most after 8 hours. No
   later request moves this time.
 - Signs out a user who makes no request for the `idle_timeout`, if you set one.
