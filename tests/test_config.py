@@ -88,6 +88,22 @@ def test_required_fields_cannot_be_empty(field: str, make_config: MakeConfig) ->
         make_config(**{field: ""})
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("issuer", "idp.example.com"),
+        ("issuer", "https://idp.example.com\n"),
+        ("issuer", "http://[abc"),
+        ("redirect_uri", "/auth/callback"),
+        ("redirect_uri", "app.example.com/auth/callback"),
+    ],
+)
+def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) -> None:
+    """A wrong URL stops the application at startup, and not at the first sign-in."""
+    with pytest.raises(ValidationError, match=field):
+        make_config(**{field: value})
+
+
 SECRET = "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34"
 REQUIRED_VARIABLES = {
     "FASTGATE_ISSUER": "https://idp.example.com",
