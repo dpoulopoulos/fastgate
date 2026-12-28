@@ -234,8 +234,7 @@ fastgate keeps the values of each sign-in in progress (the `state`, the `nonce`,
 verifier) in a signed cookie of its own. Some things to know about these cookies:
 
 - The sign-in route does not save the session. Thus its answer, also a late one, cannot undo a
-  sign-out or bring the session of an earlier user back. If the session of the request already ended,
-  the answer deletes the session cookie, as the answer of each other route does.
+  sign-out or bring the session of an earlier user back.
 - A user can start sign-ins in more than one tab, also at the same moment, and finish each of them.
 - Each cookie lives for 10 minutes. The callback deletes the cookie of its sign-in, and a sign-out
   deletes all of them.
@@ -335,7 +334,12 @@ Some things to know about the shared session:
   pass to the user who signs in, and no value stays after sign-out.
 - The end of the session of a user also removes all your values. The session ends after `max_age`,
   after the `idle_timeout`, and when you change the provider or the client ID. fastgate removes the
-  values at the next request of that browser, before your route runs.
+  values from `request.session` of each later request, before your route runs.
+- The cookie loses these values later: at the first 401 that `current_user` gives to an HTTP
+  request, at the next sign-in or sign-out, when a route writes to `request.session`, or when the
+  cookie ends. Until then, a person at the same browser can read them in the cookie. Other requests
+  do not send the cookie, because a late answer would delete the session of a user who signed in
+  again in the meantime.
 - The values of a visitor who did not sign in stay until the cookie ends.
 - A route that writes to the session sends the full session cookie again, with the content from
   the start of the request. If such a route is slow, its answer can replace a change that another
