@@ -77,17 +77,17 @@ async def test_login_does_not_send_secrets(browser: httpx2.AsyncClient) -> None:
     assert "code_verifier" not in response.headers["location"]
 
 
-async def test_login_saves_the_security_values_in_the_session(
-    browser: httpx2.AsyncClient, read_session: ReadSession
+async def test_login_saves_the_security_values_in_a_cookie(
+    browser: httpx2.AsyncClient, read_sign_in: ReadSession
 ) -> None:
-    """The session holds the nonce and the verifier that match the redirect."""
+    """The cookie of the sign-in holds the nonce and the verifier that match the redirect."""
     response = await browser.get("/auth/login")
     params = parse_qs(urlsplit(response.headers["location"]).query)
-    session = read_session(response)
-    (key,) = session
+    sign_in = read_sign_in(response)
+    (key,) = sign_in
     assert key.startswith("_state_oidc_")
     assert key.endswith(f"_{params['state'][0]}")
-    saved = session[key]
+    saved = sign_in[key]
     assert saved["data"]["nonce"] == params["nonce"][0]
     digest = hashlib.sha256(saved["data"]["code_verifier"].encode()).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -95,16 +95,17 @@ async def test_login_saves_the_security_values_in_the_session(
 
 
 async def test_login_state_expires_in_ten_minutes(
-    browser: httpx2.AsyncClient, read_session: ReadSession
+    browser: httpx2.AsyncClient, read_sign_in: ReadSession
 ) -> None:
     """The saved values are short-lived."""
     response = await browser.get("/auth/login")
-    (saved,) = read_session(response).values()
+    (saved,) = read_sign_in(response).values()
     assert saved["exp"] == pytest.approx(time.time() + 600, abs=5)
+    assert "max-age=600;" in response.headers["set-cookie"].lower()
 
 
 async def test_login_cookie_is_http_only(browser: httpx2.AsyncClient) -> None:
-    """JavaScript in the page cannot read the session cookie."""
+    """JavaScript in the page cannot read the cookie of the sign-in."""
     response = await browser.get("/auth/login")
     assert "httponly" in response.headers["set-cookie"].lower()
 
@@ -282,7 +283,7 @@ async def test_failed_login_does_not_start_a_session(
     """A sign-in that cannot start leaves no cookie."""
     idp.down = True
     await browser.get("/auth/login")
-    assert "__Host-fastgate_session" not in browser.cookies
+    assert not browser.cookies
 
 
 async def test_callback_saves_the_user_in_the_session(
@@ -334,6 +335,7 @@ async def test_callback_deletes_the_sign_in_values(
     """The `state`, `nonce`, and verifier leave the cookie after one use."""
     response = await browser.get(await sign_in())
     assert list(read_session(response)) == ["_fastgate_user"]
+    assert list(browser.cookies) == ["__Host-fastgate_session"]
 
 
 async def test_failed_callback_does_not_sign_the_user_in(

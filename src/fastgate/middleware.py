@@ -2,7 +2,7 @@
 
 import re
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI
 from itsdangerous import BadSignature, URLSafeSerializer
@@ -18,14 +18,16 @@ from fastgate._session import (
     MAX_AGE_SCOPE_KEY,
     OWN_SESSION_SCOPE_KEY,
     SESSION_LIFETIME,
+    SIGN_INS_SCOPE_KEY,
     end_invalid_session,
     live_session_id,
     session_id,
 )
+from fastgate.provider import _SIGN_IN_STATE_LIFETIME
 
 # The characters that the name of a cookie can have: a `token` of RFC 9110.
 _COOKIE_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
-# With the `Secure` flag, the names of the two cookies start with this prefix.
+# With the `Secure` flag, the names of the cookies start with this prefix.
 # A browser accepts such a name only for a cookie that is `Secure`, has
 # `Path=/`, and has no `Domain`. Thus a different subdomain cannot set it. It
 # can set a name that only Starlette reads as this one, so fastgate removes
@@ -44,17 +46,17 @@ _SCOPE_KEYS = (
     IDLE_TIMEOUT_SCOPE_KEY,
     ACTIVITY_SCOPE_KEY,
     OWN_SESSION_SCOPE_KEY,
+    SIGN_INS_SCOPE_KEY,
 )
 
 
 class _ActivityCookie:
     """The signed cookie with the time of the last request of one session.
 
-    The session cookie holds the user, the sign-ins in progress, and the
-    values of the application. If each answer sent it again, a late answer
-    could put an old session back, for example after a sign-out. Thus the
-    time of the last request has a cookie of its own. A late answer can then
-    send only a time again.
+    The session cookie holds the user and the values of the application. If
+    each answer sent it again, a late answer could put an old session back, for
+    example after a sign-out. Thus the time of the last request has a cookie of
+    its own. A late answer can then send only a time again.
 
     Each session has its own cookie name, so a late answer for one session
     does not replace the time of the next one. The value also holds the ID of
@@ -98,19 +100,83 @@ class _ActivityCookie:
         return f"{name}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
 
 
+class _SignInCookies:
+    """The signed cookies with the values of the sign-ins in progress, one for each sign-in.
+
+    If the values were in the session cookie, the sign-in route would send
+    that cookie again. A late answer could then put an old session back, and
+    two sign-ins at the same moment would overwrite each other.
+
+    Authlib keeps the values of one sign-in under a key that ends with its
+    `state`. The name of the cookie ends with the same `state`. It comes only
+    from that key, and never from the URL of the callback. The value holds the
+    key too, and the signature covers it.
+    """
+
+    def __init__(self, secret_key: str, https_only: bool, cookie_name: str) -> None:
+        """Make the signer and the attributes of the cookies."""
+        # The salt makes the signature different from the ones of the other cookies.
+        self._serializer = URLSafeSerializer(secret_key, salt="fastgate.sign_in")
+        self._name_prefix = _cookie_name(f"{cookie_name}_sign_in_", https_only)
+        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+
+    def read(self, scope: Scope) -> dict[str, Any]:
+        """Return the values of the sign-ins that the browser sent, by the key of Authlib.
+
+        Authlib refuses the values that are too old.
+        """
+        sign_ins: dict[str, Any] = {}
+        for name, value in HTTPConnection(scope).cookies.items():
+            if not name.startswith(self._name_prefix):
+                continue
+            try:
+                key, values = self._serializer.loads(value)
+            except BadSignature:
+                continue
+            if self._name(key) == name:
+                sign_ins[key] = values
+        return sign_ins
+
+    def headers(self, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+        """Return the `Set-Cookie` values that save the new sign-ins and delete the removed ones."""
+        saved = [
+            f"{self._name(key)}={self._serializer.dumps([key, after[key]])}; "
+            f"Max-Age={_SIGN_IN_STATE_LIFETIME}; {self._flags}"
+            for key in after
+            if key not in before
+        ]
+        deleted = [
+            f"{self._name(key)}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
+            for key in before
+            if key not in after
+        ]
+        return saved + deleted
+
+    def _name(self, key: str) -> str:
+        """Return the name of the cookie for a key of Authlib."""
+        return self._name_prefix + key.rpartition("_")[2]
+
+
 class _SessionKeeper:
     """An ASGI application that puts the session in order, then calls the next one.
 
     It runs inside the session middleware, after Starlette read the session
     from the cookie, and before the route. It removes the values of a session
-    that ended. With an idle timeout, it also reads and writes the cookie with
-    the time of the last request. When the answer starts, it puts the session
-    of fastgate back in the scope, for Starlette to save.
+    that ended. It reads and writes the cookies of the sign-ins in progress, and
+    with an idle timeout the cookie with the time of the last request. When the
+    answer starts, it puts the session of fastgate back in the scope, for
+    Starlette to save.
     """
 
-    def __init__(self, app: ASGIApp, activity_cookie: _ActivityCookie | None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        sign_in_cookies: _SignInCookies,
+        activity_cookie: _ActivityCookie | None,
+    ) -> None:
         """Wrap the next application. Without an idle timeout, there is no activity cookie."""
         self.app = app
+        self.sign_in_cookies = sign_in_cookies
         self.activity_cookie = activity_cookie
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -136,6 +202,10 @@ class _SessionKeeper:
             await self.app(scope, receive, send)
             return
         session = scope["session"]
+        sign_ins_before = self.sign_in_cookies.read(scope)
+        # The routes of fastgate change this dictionary, also from a copy of the scope.
+        sign_ins = dict(sign_ins_before)
+        scope[SIGN_INS_SCOPE_KEY] = (session, sign_ins)
 
         async def send_with_session(message: Message) -> None:
             if message["type"] != "http.response.start":
@@ -145,19 +215,24 @@ class _SessionKeeper:
             # session in the same scope. Starlette saves the session that is
             # there now, so put the one of fastgate back.
             current, scope["session"] = scope["session"], session
+            message.setdefault("headers", [])  # ASGI does not require the key.
+            headers = MutableHeaders(scope=message)
+            cookies = self.sign_in_cookies.headers(sign_ins_before, sign_ins)
+            # The cookies are for one user, so a shared cache must not reuse them.
+            varies = bool(cookies)
             if cookie is not None:
-                message.setdefault("headers", [])  # ASGI does not require the key.
-                headers = MutableHeaders(scope=message)
                 if started_with in activity:  # Activity until the answer starts, not ends.
                     activity[started_with] = int(time.time())
                 live = live_session_id(scope)
-                if started_with is not None or live is not None:
-                    # The cookie is for one user, so a shared cache must not reuse it.
-                    headers.add_vary_header("Cookie")
+                varies = varies or started_with is not None or live is not None
                 if live is not None:
-                    headers.append("Set-Cookie", cookie.header(live))
+                    cookies.append(cookie.header(live))
                 if started_with is not None and started_with != live:
-                    headers.append("Set-Cookie", cookie.deletion_header(started_with))
+                    cookies.append(cookie.deletion_header(started_with))
+            if varies:
+                headers.add_vary_header("Cookie")
+            for value in cookies:
+                headers.append("Set-Cookie", value)
             await send(message)
             # The mounted application can still use its session.
             scope["session"] = current
@@ -194,7 +269,9 @@ class _SessionMiddleware(SessionMiddleware):
             else _ActivityCookie(secret_key, idle_timeout, https_only, cookie_name)
         )
         super().__init__(
-            _SessionKeeper(app, activity_cookie),
+            _SessionKeeper(
+                app, _SignInCookies(secret_key, https_only, cookie_name), activity_cookie
+            ),
             secret_key=secret_key,
             session_cookie=_cookie_name(f"{cookie_name}_session", https_only),
             max_age=max_age,
@@ -249,9 +326,13 @@ def add_session_middleware(
     """Add Starlette's `SessionMiddleware` to the application, with safe defaults.
 
     The cookie is signed, `HttpOnly`, `Secure`, and `SameSite=Lax`. It holds
-    the sign-in values and the signed-in user. Its name is
-    `__Host-fastgate_session`, so a different subdomain cannot set it. The
-    argument `cookie_name` changes the `fastgate` part of the name.
+    the signed-in user. Its name is `__Host-fastgate_session`, so a different
+    subdomain cannot set it. The argument `cookie_name` changes the `fastgate`
+    part of the name.
+
+    Each sign-in in progress has a cookie of its own for 10 minutes, with the
+    same protection. Its name is `__Host-fastgate_sign_in_` and the `state` of
+    the sign-in.
 
     Starlette has only one session for each request. The application shares
     it with fastgate, so it must not add a `SessionMiddleware` of its own.

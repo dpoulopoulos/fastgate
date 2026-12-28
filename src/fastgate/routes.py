@@ -17,6 +17,7 @@ from fastgate._session import (
     has_sign_in_values,
     is_configured_client,
     save_user,
+    sign_in_request,
 )
 from fastgate.provider import PROVIDER_ERRORS, Provider
 from fastgate.user import User, _without_halves
@@ -44,8 +45,9 @@ def create_router(
     """Return a router with the fastgate routes for one provider.
 
     The application must have a cookie session. Add it with
-    `add_session_middleware`. The sign-in values (`state`, `nonce`, and the
-    PKCE verifier) and the signed-in user live in its signed cookie.
+    `add_session_middleware`. The signed-in user lives in its signed cookie.
+    The values of each sign-in in progress (`state`, `nonce`, and the PKCE
+    verifier) live in a signed cookie of their own.
 
     Args:
         provider: The OIDC provider that signs the users in.
@@ -75,7 +77,9 @@ def create_router(
                 "client, it refuses the session."
             )
         try:
-            return await provider.client.authorize_redirect(request, provider.config.redirect_uri)
+            return await provider.client.authorize_redirect(
+                sign_in_request(request), provider.config.redirect_uri
+            )
         except PROVIDER_ERRORS as error:
             # Wrong metadata is not the fault of the user, so the status is not 400.
             raise _provider_failure(error, authlib_status=502) from error
@@ -86,7 +90,7 @@ def create_router(
 
         Authlib checks the `state`, exchanges the code for tokens with the PKCE
         verifier, and validates the ID token: signature, `iss`, `aud`, `exp`,
-        `iat`, and `nonce`. It deletes the sign-in values from the session.
+        `iat`, and `nonce`. It deletes the values of this sign-in.
 
         Some providers do not put the email and the name in the ID token. Then
         the route gets them from the UserInfo endpoint. It does not keep the
@@ -96,10 +100,10 @@ def create_router(
             HTTPException: With the status 400 if a check fails, or 502 if a
                 request to the provider fails or its answer is not usable.
         """
-        # Authlib changes the session, so look before the call.
+        # Authlib deletes the values, so look before the call.
         sign_in_in_progress = has_sign_in_values(request)
         try:
-            token = await provider.client.authorize_access_token(request)
+            token = await provider.client.authorize_access_token(sign_in_request(request))
         except MismatchingStateError as error:
             if sign_in_in_progress:
                 raise _provider_failure(error, authlib_status=400) from error
