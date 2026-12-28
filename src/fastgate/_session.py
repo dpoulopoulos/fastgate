@@ -84,6 +84,11 @@ async def save_user(request: Request, user: User) -> None:
     request.session[_KEY] = saved
 
 
+def has_sign_in_values(request: Request) -> bool:
+    """Tell if the session holds the values of a sign-in in progress."""
+    return any(key.startswith(_SIGN_IN_PREFIX) for key in request.session)
+
+
 def _remove_values(session: dict[str, object]) -> None:
     """Remove the user and the values of the application. Keep the sign-ins in progress."""
     for key in list(session):

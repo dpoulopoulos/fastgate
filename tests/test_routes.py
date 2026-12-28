@@ -382,6 +382,53 @@ async def test_callback_from_another_browser_is_rejected(app: FastAPI, sign_in: 
     assert error_of(response) == "mismatching_state"
 
 
+@pytest.mark.parametrize(
+    ("app_url", "redirect_uri"),
+    [
+        ("http://127.0.0.1:8000", "http://localhost:8000/auth/callback"),
+        ("https://www.example.com", "https://example.com/auth/callback"),
+        # The cookie is `Secure`, so the browser does not send it with plain HTTP.
+        ("http://app.internal:8000", "http://app.internal:8000/auth/callback"),
+    ],
+)
+async def test_callback_without_the_sign_in_values_gives_the_usual_causes(
+    idp: FakeIdP,
+    make_config: Callable[..., ProviderConfig],
+    caplog: pytest.LogCaptureFixture,
+    app_url: str,
+    redirect_uri: str,
+) -> None:
+    """A browser that sends no sign-in values gets a text that helps to find the cause."""
+    config = make_config(redirect_uri=redirect_uri)
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    async with open_browser(make_app(provider)) as c:
+        location = (await c.get(f"{app_url}/auth/login")).headers["location"]
+        response = await c.get(idp.authorize(location))
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    description = response.json()["detail"]["error_description"]
+    assert description == (
+        "This browser sent no values of a sign-in in progress. The usual causes: the sign-in "
+        "started at a different host than the redirect URI (for example 127.0.0.1 and "
+        "localhost), or the application uses plain HTTP with https_only=True."
+    )
+    (record,) = caplog.records
+    assert description in record.getMessage()
+    assert idp.token_requests == []
+
+
+async def test_wrong_state_during_a_sign_in_does_not_give_the_usual_causes(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The browser sent the sign-in values, so the host and the cookie are not the cause."""
+    await sign_in()
+    response = await browser.get("/auth/callback?code=code-1&state=forged")
+    assert response.json()["detail"] == {
+        "error": "mismatching_state",
+        "error_description": "CSRF Warning! State not equal in request and response.",
+    }
+
+
 async def test_callback_with_a_provider_error_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
