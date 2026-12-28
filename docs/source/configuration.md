@@ -105,7 +105,8 @@ Some things to know:
 - The callback of one provider refuses a sign-in that started at the other one.
 - `current_user` accepts a session only if its issuer and its client ID are those of a provider
   that has routes in the application. It searches the routes of the application for them, also in
-  routers and in mounted sub-applications.
+  routers and in mounted sub-applications. It does not search a sub-application that has a
+  [session of its own](#your-own-session-values).
 - A sub-application can be mounted inside a middleware, for example `CORSMiddleware(api, ...)`. The
   search finds its routes if each middleware keeps the application that it wraps in `app`. A
   middleware that is a function does not do this, and the `/login` of the sub-application then writes
@@ -336,6 +337,13 @@ with a sign-in of its own. Call `add_session_middleware` for it, with its own `c
 `secret_key`. The two sessions stay apart: a sign-in, a sign-out, and an `idle_timeout` of one
 application do not change the other one. A request to the sub-application still counts as activity
 in the main application.
+
+The clients of a sub-application with its own `SessionMiddleware` do not count in the main
+application. Thus a sign-in at the portal does not sign the user in to the main application, also if
+a customer changes the names of the cookies and the two secret keys are the same by mistake. A
+service without fastgate routes cannot do this check, so always use different keys. fastgate finds a
+`SessionMiddleware` that the sub-application adds with `add_middleware`, and one around it, for
+example `app.mount("/portal", SessionMiddleware(portal, ...))`.
 
 The main application does not need fastgate for this. An application with the `SessionMiddleware` of
 Starlette can mount an application that uses fastgate, and each of the two keeps its own session.
