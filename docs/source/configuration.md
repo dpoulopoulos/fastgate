@@ -182,6 +182,9 @@ Some things to know about the session:
   writes to `request.session`.
 - A session ends at most 8 hours after sign-in, also when `max_age` is longer.
 - If you change `secret_key`, all the users are signed out.
+- All the processes and all the servers of an application need the same `secret_key`. Do not make
+  it in the code, for example with `secret_key=secrets.token_urlsafe(32)`, because each process
+  then has its own key. Some sign-ins then fail, and a signed-in user can get a `401` answer.
 - Each application and each environment, for example staging and production, needs its own
   `secret_key`. Do not copy the key with the other settings.
 - Earlier versions of fastgate did not save the client ID in the session. When you update, all the
