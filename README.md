@@ -1,5 +1,9 @@
 # fastgate
 
+[![PyPI version](https://img.shields.io/pypi/v/fastgate)](https://pypi.org/project/fastgate/)
+[![Python versions](https://img.shields.io/pypi/pyversions/fastgate)](https://pypi.org/project/fastgate/)
+[![License](https://img.shields.io/pypi/l/fastgate)](LICENSE)
+
 User authentication for FastAPI backends, built on OpenID Connect (OIDC).
 
 fastgate aims to give Python what [better-auth](https://www.better-auth.com/)
@@ -17,6 +21,23 @@ separate auth service.
   `Secure` session cookie.
 - Full type hints.
 
+## Installation
+
+fastgate is on [PyPI](https://pypi.org/project/fastgate/). It needs Python 3.11
+or newer.
+
+With [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv add fastgate
+```
+
+With pip:
+
+```bash
+pip install fastgate
+```
+
 ## Quick start
 
 You need Python 3.11 or newer, and an application registered at an OIDC
@@ -27,7 +48,7 @@ provider with the callback URL `http://localhost:8000/auth/callback`.
    ```bash
    uv init my-app
    cd my-app
-   uv add "fastgate @ git+https://github.com/dpoulopoulos/fastgate" uvicorn
+   uv add fastgate uvicorn
    ```
 
 2. Put your settings in a file with the name `.env`:
