@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import anyio
 import httpx2
 from authlib.common.errors import AuthlibBaseError
+from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
 from joserfc.jwk import JWKRegistry
 
@@ -355,6 +356,33 @@ def _token_auth_method(metadata: dict[str, Any]) -> str:
     )
 
 
+def _check_token_responses(client: AsyncOAuth2Client) -> None:
+    """Let a client check the status of a token response before Authlib reads it.
+
+    Authlib raises the HTTP error only for a 5xx status, or for a body that is
+    not a JSON object. A rate limit or a gateway can refuse a request with a
+    4xx status and a JSON object that has no `error` field.
+    """
+    client.register_compliance_hook("access_token_response", _refuse_unnamed_error)
+
+
+def _refuse_unnamed_error(response: httpx2.Response) -> httpx2.Response:
+    """Return the token response. Raise its HTTP error if it names no OAuth error.
+
+    Raises:
+        httpx2.HTTPStatusError: If the status is 4xx or 5xx, and the body is not
+            a JSON object with an `error` field.
+    """
+    if response.is_error:
+        try:
+            content = response.json()
+        except ValueError:
+            content = None
+        if not isinstance(content, dict) or "error" not in content:
+            response.raise_for_status()
+    return response
+
+
 class _SharedTransport(httpx2.AsyncBaseTransport):
     """A transport that stays open when an HTTP client closes.
 
@@ -457,6 +485,7 @@ class Provider:
         self.client: StarletteOAuth2App = OAuth().register(
             _client_name(config),
             client_cls=_OIDCApp,
+            compliance_fix=_check_token_responses,
             client_id=config.client_id,
             client_secret=config.client_secret.get_secret_value(),
             server_metadata_url=config.discovery_url,
