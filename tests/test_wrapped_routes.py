@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -9,6 +10,7 @@ from conftest import FakeIdP, add_me_route, make_app, open_browser
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastgate import Provider, ProviderConfig, create_router
@@ -53,6 +55,38 @@ async def test_user_can_sign_in_to_an_application_behind_a_middleware(
             location = (await c.get(login)).headers["location"]
             assert (await c.get(idp.authorize(location))).status_code == 303
             assert (await c.get(me)).status_code == 200
+
+
+class LegacyApp:
+    """An application of another framework. Its route keeps it in `app`, as in Bottle."""
+
+    def __init__(self) -> None:
+        """Make an application with one route."""
+        self.routes = [SimpleNamespace(app=self)]
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer each request with the same text."""
+        await PlainTextResponse("legacy")(scope, receive, send)
+
+
+def app_that_mounts_itself() -> FastAPI:
+    """Return an application that also answers at `/latest`."""
+    app = FastAPI()
+    app.mount("/latest", app)
+    return app
+
+
+@pytest.mark.parametrize("new_application", [LegacyApp, app_that_mounts_itself])
+async def test_sign_in_works_next_to_an_application_that_leads_back_to_itself(
+    new_application: Callable[[], ASGIApp], idp: FakeIdP, provider: Provider
+) -> None:
+    """The search for the fastgate routes ends, also if the routes make a circle."""
+    app = make_app(provider)
+    app.mount("/legacy", new_application())
+    async with open_browser(app) as c:
+        location = (await c.get("/auth/login")).headers["location"]
+        assert (await c.get(idp.authorize(location))).status_code == 303
+        assert (await c.get("/me")).status_code == 200
 
 
 async def test_sign_in_reports_the_client_that_a_wrapper_hides(
