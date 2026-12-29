@@ -1,14 +1,14 @@
 Welcome to fastgate's documentation!
 ====================================
 
-fastgate adds sign-in to your `FastAPI <https://fastapi.tiangolo.com/>`_ application. 🔐
+fastgate adds sign-in to your `FastAPI <https://fastapi.tiangolo.com/>`_ application.
 
 It uses OpenID Connect (OIDC), the standard that Google, Microsoft, Keycloak, and many other
 providers support. You do not run a separate authentication service.
 
 .. caution::
 
-   ⚠️ fastgate is in early development. The API can change between releases.
+   fastgate is in early development. The API can change between releases.
 
 Overview
 --------
