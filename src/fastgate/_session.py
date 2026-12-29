@@ -66,6 +66,8 @@ class SessionFacts:
             request could prove, by the session ID. See `save_user`.
         sign_ins: The values of the sign-ins in progress. The middleware saves
             each of them in a cookie of its own. Only an HTTP request has them.
+        wrong_sign_in_key: `True` if the browser sent a sign-in cookie with a
+            wrong signature.
         ended: `True` if `end_invalid_session` removed values from the session.
             See `delete_ended_session`.
     """
@@ -76,6 +78,7 @@ class SessionFacts:
     session: object = None
     activity: dict[str, int] = field(default_factory=dict)
     sign_ins: dict[str, Any] | None = None
+    wrong_sign_in_key: bool = False
     ended: bool = False
 
 
@@ -154,6 +157,12 @@ def has_sign_in_values(request: Request) -> bool:
     sign_ins = _sign_ins(request.scope)
     values = request.session if sign_ins is None else sign_ins
     return any(key.startswith(_SIGN_IN_PREFIX) for key in values)
+
+
+def has_wrong_sign_in_key(request: Request) -> bool:
+    """Tell if the browser sent sign-in values that a different secret key signed."""
+    facts = _facts(request.scope)
+    return facts is not None and facts.wrong_sign_in_key
 
 
 def _sign_ins(scope: Scope) -> dict[str, Any] | None:

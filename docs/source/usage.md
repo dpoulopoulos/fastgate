@@ -253,12 +253,24 @@ The usual causes of `mismatching_state` are:
   large. A browser ignores a session cookie with more than 4,096 bytes in its name and value. With
   `add_session_middleware`, each sign-in has a
   [cookie of its own](configuration.md#sign-ins-in-progress).
+- The processes or the servers of the application do not have the same `secret_key`, so the
+  callback cannot read the values of a sign-in that a different one started. This occurs, for
+  example, if the application makes a new key each time it starts and runs more than one worker.
+  Give all of them [the same key](configuration.md#session-settings). After you change the key, a
+  sign-in that was in progress can fail one time for the same reason.
+- Two applications on one host have the same `cookie_name` and different keys, so each one gets the
+  cookies of the other one. Give each application
+  [its own `cookie_name`](configuration.md#cookie-names).
 - The user needed more than 10 minutes at the provider.
 - The browser opened the same callback URL again, for example with a reload.
 
 If the browser sent no values of a sign-in in progress, the `error_description` says so and names the
-first three causes. A browser deletes the values after 10 minutes, so the fourth cause can give
-this text too, and also a forged callback.
+first three causes. A browser deletes the values after 10 minutes, so a user who needed longer can
+get this text too, and also a forged callback.
+
+If the browser sent values that a different key signed, the `error_description` says so and speaks
+about the `secret_key`. Only `add_session_middleware` can see this. The `SessionMiddleware` of
+Starlette ignores a session cookie with a wrong signature, so you get the text for no values.
 
 The two routes can answer with these error codes. The status is `502`:
 

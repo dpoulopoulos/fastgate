@@ -157,22 +157,25 @@ class _SignInCookies(_SignedCookies):
 
     _KIND = "sign_in"
 
-    def read(self, scope: Scope) -> dict[str, Any]:
+    def read(self, scope: Scope) -> tuple[dict[str, Any], bool]:
         """Return the values of the sign-ins that the browser sent, by the key of Authlib.
 
-        Authlib refuses the values that are too old.
+        Authlib refuses the values that are too old. The second result is `True`
+        if a cookie has a wrong signature, so its values are not in the first one.
         """
         sign_ins: dict[str, Any] = {}
+        wrong_key = False
         for name, value in HTTPConnection(scope).cookies.items():
             if not name.startswith(self._name_prefix):
                 continue
             content = self._content(value)
             if content is None:
+                wrong_key = True
                 continue
             key, values = content
             if self._name(key) == name:
                 sign_ins[key] = values
-        return sign_ins
+        return sign_ins, wrong_key
 
     def headers(self, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         """Return the `Set-Cookie` values that save the new sign-ins and delete the removed ones."""
@@ -244,7 +247,7 @@ class _SessionKeeper:
             await self.app(scope, receive, send)
             return
         session = scope["session"]
-        sign_ins_before = self.sign_in_cookies.read(scope)
+        sign_ins_before, facts.wrong_sign_in_key = self.sign_in_cookies.read(scope)
         # The routes of fastgate change this dictionary, also from a copy of the scope.
         sign_ins = dict(sign_ins_before)
         facts.sign_ins = sign_ins

@@ -436,6 +436,37 @@ async def test_wrong_state_during_a_sign_in_does_not_give_the_usual_causes(
     }
 
 
+@pytest.mark.parametrize("second_sign_in", [False, True], ids=["no own sign-in", "own sign-in"])
+async def test_sign_in_values_of_a_different_secret_key_name_the_key(
+    idp: FakeIdP,
+    provider: Provider,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+    second_sign_in: bool,
+) -> None:
+    """The callback goes to a process that has a different key than the one of the sign-in."""
+    second = FastAPI()
+    add_session_middleware(second, secret_key="a-different-key-with-more-than-32-characters")
+    second.include_router(create_router(provider), prefix="/auth")
+    url = await sign_in()
+    async with open_browser(second, cookies=browser.cookies) as c:
+        if second_sign_in:
+            await c.get("/auth/login")
+        response = await c.get(url)
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    description = response.json()["detail"]["error_description"]
+    assert description == (
+        "This browser sent the values of a sign-in in progress, but a different secret key "
+        "signed them. All the processes and all the servers of the application need the same "
+        "secret_key. Do not make a new key each time the application starts."
+    )
+    (record,) = caplog.records
+    assert description in record.getMessage()
+    assert idp.token_requests == []
+
+
 async def test_callback_with_a_provider_error_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
