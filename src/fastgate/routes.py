@@ -23,7 +23,7 @@ from fastgate._session import (
     sign_in_request,
 )
 from fastgate.middleware import call_with_sign_ins
-from fastgate.provider import METADATA_ERRORS, PROVIDER_ERRORS, Provider
+from fastgate.provider import ACCESS_TOKEN_ERRORS, METADATA_ERRORS, PROVIDER_ERRORS, Provider
 from fastgate.user import User, _without_halves
 
 _logger = logging.getLogger("fastgate")
@@ -212,7 +212,7 @@ def _provider_failure(error: Exception) -> HTTPException:
     Args:
         error: One of `PROVIDER_ERRORS`.
     """
-    if isinstance(error, AuthlibBaseError):
+    if isinstance(error, AuthlibBaseError) and not isinstance(error, ACCESS_TOKEN_ERRORS):
         code, description = error.error or "invalid_request", error.description or ""
         # Wrong metadata is not the fault of the user, so the status is not 400.
         status = 502 if isinstance(error, METADATA_ERRORS) else 400
