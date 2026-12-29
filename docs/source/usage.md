@@ -249,10 +249,10 @@ The usual causes of `mismatching_state` are:
   sends a cookie only to the host that set it.
 - The application uses plain HTTP with `https_only=True`, the default. A browser does not send a
   `Secure` cookie with plain HTTP.
-- Only with the `SessionMiddleware` of Starlette: the sign-in values made the session cookie too
-  large. A browser ignores a session cookie with more than 4,096 bytes in its name and value. With
-  `add_session_middleware`, each sign-in has a
-  [cookie of its own](configuration.md#sign-ins-in-progress).
+- Only with a session middleware that fastgate
+  [cannot find](configuration.md#sign-ins-in-progress): the sign-in values made the session cookie
+  too large. A browser ignores a session cookie with more than 4,096 bytes in its name and value.
+  With `add_session_middleware`, each sign-in has a cookie of its own.
 - The processes or the servers of the application do not have the same `secret_key`, so the
   callback cannot read the values of a sign-in that a different one started. This occurs, for
   example, if the application makes a new key each time it starts and runs more than one worker.
@@ -269,8 +269,8 @@ first three causes. A browser deletes the values after 10 minutes, so a user who
 get this text too, and also a forged callback.
 
 If the browser sent values that a different key signed, the `error_description` says so and speaks
-about the `secret_key`. Only `add_session_middleware` can see this. The `SessionMiddleware` of
-Starlette ignores a session cookie with a wrong signature, so you get the text for no values.
+about the `secret_key`. Only `add_session_middleware` can see this. With the `SessionMiddleware` of
+Starlette, you get the text for no values.
 
 The two routes can answer with these error codes. The status is `502`:
 

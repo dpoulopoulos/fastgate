@@ -14,6 +14,8 @@ At sign-in, fastgate:
 - Uses PKCE with `S256`, so that a stolen code is of no use.
 - Keeps these values for 10 minutes only, in a signed cookie of their own for each sign-in. Thus the
   answer of the sign-in route does not save the session, and a late answer cannot undo a sign-out.
+  This is always true with `add_session_middleware`. With another session middleware, it is true
+  only if fastgate [can find it](configuration.md#sign-ins-in-progress).
 
 At the callback, fastgate:
 
