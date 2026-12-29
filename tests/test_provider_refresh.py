@@ -277,6 +277,32 @@ async def test_keys_that_the_refresh_did_not_get_are_fetched_after_one_minute(
     assert await provider.signing_keys() == idp.jwks
 
 
+@pytest.mark.parametrize("slow", ["discovery_url", "jwks_url"])
+async def test_cancelled_refresh_is_tried_again_after_one_minute(
+    slow: str, idp: FakeIdP, provider: Provider, clock: Clock
+) -> None:
+    """A visitor whose request is cancelled does not keep the old keys for one more day."""
+    request_of_the_visitor = anyio.CancelScope()
+
+    async def no_answer(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == getattr(idp, slow):
+            request_of_the_visitor.cancel()
+            await anyio.sleep_forever()
+        return idp.handle(request)
+
+    await provider.signing_keys()
+    clock.advance(DAY)
+    idp.use_key(ROTATED_KEY)
+    settings = provider.client.client_kwargs
+    transport, settings["transport"] = settings["transport"], httpx2.MockTransport(no_answer)
+    with request_of_the_visitor:
+        await provider.metadata()
+    assert request_of_the_visitor.cancelled_caught
+    settings["transport"] = transport
+    clock.advance(60)
+    assert await provider.signing_keys() == idp.jwks
+
+
 KEY_CHANGES = pytest.mark.parametrize(
     ("old_key", "new_key"),
     [(NO_KID_KEY, OTHER_NO_KID_KEY), (SIGNING_KEY, OTHER_KEY)],
