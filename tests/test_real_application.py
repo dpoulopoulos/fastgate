@@ -5,14 +5,22 @@ to the application. Here, `Provider` uses its default HTTP client with a real
 HTTP server on `localhost`, and the application starts as a server starts it.
 """
 
+import datetime
+import ipaddress
+import ssl
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx2
 import pytest
 from conftest import FakeIdP, make_app, open_browser
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
@@ -26,8 +34,13 @@ class LocalIdP(FakeIdP):
         server: The HTTP server. Its port is free, and the system selected it.
     """
 
-    def __init__(self) -> None:
-        """Start to listen on a free port. The issuer uses plain HTTP, as a local provider does."""
+    def __init__(self, tls: ssl.SSLContext | None = None) -> None:
+        """Start to listen on a free port.
+
+        Args:
+            tls: The TLS context of an HTTPS server. Without it, the issuer
+                uses plain HTTP, as a local provider does.
+        """
         idp = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,21 +71,79 @@ class LocalIdP(FakeIdP):
                 """Write nothing. The fake provider counts the requests itself."""
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        super().__init__(issuer=f"http://127.0.0.1:{self.server.server_port}")
+        scheme = "http"
+        if tls is not None:
+            self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
+            scheme = "https"
+        super().__init__(issuer=f"{scheme}://127.0.0.1:{self.server.server_port}")
+
+
+@contextmanager
+def _serving(idp: LocalIdP) -> Iterator[LocalIdP]:
+    """Answer the requests to the fake provider until the block ends."""
+    thread = threading.Thread(target=idp.server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        yield idp
+    finally:
+        idp.server.shutdown()
+        idp.server.server_close()
+        thread.join()
 
 
 @pytest.fixture
-def local_idp(monkeypatch: pytest.MonkeyPatch) -> Iterator[LocalIdP]:
-    """Return a fake provider that answers real HTTP requests on `localhost`."""
-    # A proxy of the machine that runs the tests must not get these requests.
+def no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the requests to `localhost` away from a proxy of the machine that runs the tests."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    idp = LocalIdP()
-    thread = threading.Thread(target=idp.server.serve_forever, args=(0.01,), daemon=True)
-    thread.start()
-    yield idp
-    idp.server.shutdown()
-    idp.server.server_close()
-    thread.join()
+
+
+@pytest.fixture
+def local_idp(no_proxy: None) -> Iterator[LocalIdP]:
+    """Return a fake provider that answers real HTTP requests on `localhost`."""
+    with _serving(LocalIdP()) as idp:
+        yield idp
+
+
+def _self_signed_context(folder: Path) -> ssl.SSLContext:
+    """Return the TLS context of a server with a certificate that no client trusts.
+
+    The certificate is correct in all other ways: it is for `127.0.0.1`, and
+    it is valid now.
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    address = x509.IPAddress(ipaddress.ip_address("127.0.0.1"))
+    now = datetime.datetime.now(datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([address]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    path = folder / "server.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        + certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(path)
+    return context
+
+
+@pytest.fixture
+def untrusted_idp(no_proxy: None, tmp_path: Path) -> Iterator[LocalIdP]:
+    """Return a fake provider with HTTPS and a certificate that nobody trusts."""
+    with _serving(LocalIdP(tls=_self_signed_context(tmp_path))) as idp:
+        yield idp
 
 
 @pytest.mark.anyio
@@ -95,6 +166,19 @@ async def test_sign_in_with_the_default_http_client(
     assert user["email"] == "ada@example.com"
     expected = [local_idp.discovery_url, local_idp.token_url, local_idp.jwks_url]
     assert local_idp.calls == expected + [local_idp.userinfo_url] * claims_from_userinfo
+
+
+@pytest.mark.anyio
+async def test_provider_with_an_untrusted_certificate_is_refused(
+    untrusted_idp: LocalIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """A person on the network cannot take the place of the provider."""
+    provider = Provider(make_config(issuer=untrusted_idp.issuer))
+    async with open_browser(make_app(provider)) as c:
+        response = await c.get("/auth/login")
+    assert response.status_code == 502
+    assert response.json()["detail"]["error"] == "provider_unavailable"
+    assert untrusted_idp.calls == []
 
 
 @pytest.mark.parametrize("session_options", [{}, {"idle_timeout": 900}], ids=["default", "idle"])
