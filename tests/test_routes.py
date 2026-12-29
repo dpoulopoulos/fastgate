@@ -24,6 +24,7 @@ from conftest import (
     open_browser,
 )
 from fastapi import FastAPI
+from joserfc.jwk import ECKey, OKPKey
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
@@ -1432,4 +1433,26 @@ async def test_wrong_keys_answer_does_not_stay_in_the_cache(
     idp.responses[idp.jwks_url] = httpx2.Response(200, json=answer)
     assert (await browser.get(await sign_in())).status_code == 502
     del idp.responses[idp.jwks_url]
+    assert (await browser.get(await sign_in())).status_code == 303
+
+
+@pytest.mark.parametrize(
+    ("key_type", "curve", "algorithm"),
+    [(ECKey, "P-256", "ES256"), (OKPKey, "Ed25519", "EdDSA")],
+    ids=["ES256", "EdDSA"],
+)
+# joserfc warns about the name `EdDSA`, which providers still send.
+@pytest.mark.filterwarnings("ignore:EdDSA is deprecated")
+async def test_sign_in_with_a_key_that_is_not_rsa(
+    key_type: type[ECKey] | type[OKPKey],
+    curve: str,
+    algorithm: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """A provider that signs with an elliptic curve can sign the user in."""
+    parameters = {"use": "sig", "alg": algorithm, "kid": "key-1"}
+    idp.use_key(key_type.generate_key(curve, parameters=parameters))
+    idp.metadata["id_token_signing_alg_values_supported"] = [algorithm]
     assert (await browser.get(await sign_in())).status_code == 303
