@@ -168,7 +168,6 @@ def test_urls_must_be_usable(field: str, value: str, make_config: MakeConfig) ->
         "http://[fe80::1%25eth0]:8080",
         "https://müller.example",
         "http://key_cloak:8080/realms/a",
-        "https://idp.example.com/realms/main?tenant=a&x=1",
         "https://idp.example.com/realms/my%20realm",
         "https://xn--mller-kva.example:8443/",
         "https://192.0.2.1:65535/callback",
@@ -178,6 +177,26 @@ def test_urls_must_be_usable(field: str, value: str, make_config: MakeConfig) ->
 def test_correct_urls_stay_accepted(field: str, value: str, make_config: MakeConfig) -> None:
     """The check does not refuse a local, international, or IPv6 host, and keeps the value."""
     assert getattr(make_config(**{field: value}), field) == value
+
+
+def test_redirect_uri_with_a_query_stays_accepted(make_config: MakeConfig) -> None:
+    """RFC 6749 permits a query in the redirect URI."""
+    value = "https://app.example.com/auth/callback?tenant=a&x=1"
+    assert make_config(redirect_uri=value).redirect_uri == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://idp.example.com/realms/main?tenant=a",
+        "https://idp.example.com/realms/main?",
+    ],
+)
+def test_issuer_must_have_no_query(value: str, make_config: MakeConfig) -> None:
+    """The well-known path comes after the issuer, so a query would take the path in."""
+    with pytest.raises(ValidationError, match="issuer") as error:
+        make_config(issuer=value)
+    assert "must have no query" in str(error.value)
 
 
 SECRET = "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34"
