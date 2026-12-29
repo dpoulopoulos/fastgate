@@ -656,6 +656,18 @@ async def test_sign_in_works_when_the_clock_of_the_provider_is_ahead(
     assert response.status_code == 303
 
 
+@pytest.mark.parametrize(
+    ("age", "status"), [(60, 303), (5 * 60, 400)], ids=["one minute", "five minutes"]
+)
+async def test_callback_accepts_an_expired_id_token_only_for_a_short_time(
+    age: int, status: int, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A clock difference is permitted, but an old ID token is not."""
+    idp.claims["exp"] = int(time.time()) - age
+    response = await browser.get(await sign_in())
+    assert response.status_code == status
+
+
 async def test_callback_with_an_algorithm_that_the_provider_does_not_list_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
