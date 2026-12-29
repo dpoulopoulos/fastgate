@@ -213,6 +213,38 @@ def error_text(error: ValidationError) -> str:
     return f"{error}\n{error!r}\n{error.errors()}\n{error.json()}"
 
 
+@pytest.mark.parametrize("character", ["\n", "\r\n", "\t", "\x00", "\x1f", "\x7f"])
+@pytest.mark.parametrize("field", ["client_id", "client_secret"])
+def test_client_values_must_have_no_control_characters(
+    field: str, character: str, make_config: MakeConfig
+) -> None:
+    """A line break at the end of a value from a file stops the application at startup."""
+    with pytest.raises(ValidationError, match=field) as error:
+        make_config(**{field: SECRET + character})
+    assert "control character" in str(error.value)
+    assert SECRET[-8:] not in error_text(error.value)
+    assert SECRET[:8] not in error_text(error.value)
+
+
+@pytest.mark.parametrize("field", ["client_id", "client_secret"])
+def test_line_break_from_the_environment_is_refused(
+    field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line break stays in the value of a variable, so it is also refused there."""
+    for name, value in REQUIRED_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(f"FASTGATE_{field.upper()}", f"{SECRET}\n")
+    with pytest.raises(ValidationError, match=field) as error:
+        ProviderConfig()  # type: ignore[call-arg]
+    assert SECRET[-8:] not in error_text(error.value)
+
+
+@pytest.mark.parametrize("value", ["sécret", " my-secret "])
+def test_other_characters_stay_in_the_client_secret(value: str, make_config: MakeConfig) -> None:
+    """Only control characters are refused, and the value does not change."""
+    assert make_config(client_secret=value).client_secret.get_secret_value() == value
+
+
 @pytest.mark.parametrize(
     "missing", [n for n in REQUIRED_VARIABLES if n != "FASTGATE_CLIENT_SECRET"]
 )

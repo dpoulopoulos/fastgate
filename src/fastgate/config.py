@@ -24,6 +24,8 @@ _HOST = re.compile(r"[\w.-]+|[0-9a-f:.]+(%[\w.-]+)?")
 # White space, the start of a fragment, the braces of a variable that nothing replaced,
 # and the `<` and `>` of a placeholder.
 _NOT_IN_A_URL = re.compile(r"[\s#{}<>]")
+# The control characters, for example the line break at the end of a secret from a file.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def is_usable_url(value: object) -> bool:
@@ -102,6 +104,19 @@ class ProviderConfig(BaseSettings):
         if "?" in issuer:
             raise ValueError("must have no query (?) in it")
         return issuer
+
+    @field_validator("client_id", "client_secret")
+    @classmethod
+    def _refuse_control_characters(cls, value: str | SecretStr) -> str | SecretStr:
+        """Reject a line break and other control characters, which RFC 6749 does not permit.
+
+        The value is not stripped, because the value in the deployment is
+        wrong, and another tool that reads it fails too.
+        """
+        text = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if _CONTROL_CHARACTER.search(text):
+            raise ValueError("must have no line break and no other control character in it")
+        return value
 
     @field_validator("scopes")
     @classmethod
