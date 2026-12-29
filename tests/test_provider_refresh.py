@@ -445,3 +445,16 @@ async def test_sign_ins_that_wait_do_not_repeat_a_keys_request_that_fails(
     assert sorted(response.status_code for response in responses) == [400] * 9 + [502]
     assert {r.json()["detail"]["error"] for r in responses if r.status_code == 400} == {error}
     assert idp.calls.count(idp.jwks_url) == 2
+
+
+async def test_refresh_with_no_usable_keys_keeps_the_old_keys(
+    idp: FakeIdP, provider: Provider, clock: Clock
+) -> None:
+    """A `jwks` field and a keys answer that fastgate cannot use do not remove the old keys."""
+    old_keys = await provider.signing_keys()
+    clock.advance(DAY)
+    idp.metadata["jwks"] = idp.jwks = {"keys": []}
+    with pytest.raises(ValueError, match="no usable keys"):
+        await provider.signing_keys()
+    assert await provider.signing_keys() == old_keys
+    assert idp.calls.count(idp.jwks_url) == 2
