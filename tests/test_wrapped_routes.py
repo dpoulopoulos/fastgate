@@ -8,9 +8,11 @@ import httpx2
 import pytest
 from conftest import FakeIdP, add_me_route, make_app, open_browser
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import PlainTextResponse
+from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastgate import Provider, ProviderConfig, create_router
@@ -87,6 +89,25 @@ async def test_sign_in_works_next_to_an_application_that_leads_back_to_itself(
         location = (await c.get("/auth/login")).headers["location"]
         assert (await c.get(idp.authorize(location))).status_code == 303
         assert (await c.get("/me")).status_code == 200
+
+
+async def test_search_finds_the_routes_of_a_mount_with_a_function_as_middleware(
+    provider: Provider, api: FastAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The function hides the application, but the mount still gives its routes."""
+
+    def transparent(app: ASGIApp) -> ASGIApp:
+        async def call(scope: Scope, receive: Receive, send: Send) -> None:
+            await app(scope, receive, send)
+
+        return call
+
+    app = make_app(provider)
+    app.router.routes.append(Mount("/api", app=api, middleware=[Middleware(transparent)]))
+    with caplog.at_level(logging.ERROR, logger="fastgate"):
+        async with open_browser(app) as c:
+            assert (await c.get("/api/auth/login")).status_code == 302
+    assert caplog.records == []
 
 
 async def test_sign_in_reports_the_client_that_a_wrapper_hides(
