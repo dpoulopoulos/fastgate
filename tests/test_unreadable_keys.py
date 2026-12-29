@@ -91,3 +91,13 @@ async def test_callback_with_no_key_that_fastgate_can_read_is_a_bad_gateway(
     assert response.status_code == 502
     assert response.json()["detail"]["error"] == "invalid_provider_response"
     assert (await browser.get("/me")).status_code == 401
+
+
+async def test_unusable_jwks_field_does_not_stop_the_next_sign_in(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """After the error, fastgate gets the keys from the `jwks_uri`."""
+    idp.metadata["jwks"] = {"keys": [UNREADABLE_KEYS["unknown curve"]]}
+    with pytest.raises(ValueError, match="no usable keys"):
+        await provider.signing_keys()
+    assert await provider.signing_keys() == idp.jwks

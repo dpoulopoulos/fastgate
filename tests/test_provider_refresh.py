@@ -484,3 +484,16 @@ async def test_refresh_with_no_usable_keys_keeps_the_old_keys(
         await provider.signing_keys()
     assert await provider.signing_keys() == old_keys
     assert idp.calls.count(idp.jwks_url) == 2
+
+
+async def test_refresh_that_the_provider_refuses_is_logged_with_the_status(
+    idp: FakeIdP, provider: Provider, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cause is the status, and not a field that the error answer does not have."""
+    await provider.metadata()
+    clock.advance(DAY)
+    idp.responses[idp.discovery_url] = httpx2.Response(429, json={"message": "Too many requests"})
+    await provider.metadata()
+    (record,) = caplog.records
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], httpx2.HTTPStatusError)
