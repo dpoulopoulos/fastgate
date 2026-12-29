@@ -709,6 +709,54 @@ async def test_callback_with_a_token_answer_that_is_not_json_is_a_bad_gateway(
     assert error_of(response) == "invalid_provider_response"
 
 
+# An error answer in the format of the API of Okta. It has no `error` field.
+NO_OAUTH_ERROR = {"errorCode": "E0000047", "errorSummary": "API call exceeded rate limit."}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx2.Response(429, json=NO_OAUTH_ERROR),
+        httpx2.Response(401, json=NO_OAUTH_ERROR),
+        httpx2.Response(429, html="<h1>Too many requests</h1>"),
+        httpx2.Response(503, json=NO_OAUTH_ERROR),
+    ],
+    ids=["429 JSON", "401 JSON", "429 HTML", "503 JSON"],
+)
+async def test_callback_with_a_refused_token_request_is_a_bad_gateway(
+    answer: httpx2.Response,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error status with no OAuth error is a failed request, and the log has the status."""
+    idp.responses[idp.token_url] = answer
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "provider_unavailable"
+    (record,) = caplog.records
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    cause = record.exc_info[1]
+    assert isinstance(cause, httpx2.HTTPStatusError)
+    assert cause.response.status_code == answer.status_code
+
+
+async def test_callback_with_an_oauth_error_and_an_error_status_reports_that_error(
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An OAuth error of the provider stays the error of the sign-in, with any 4xx status."""
+    idp.responses[idp.token_url] = httpx2.Response(429, json={"error": "slow_down"})
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "slow_down"
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [

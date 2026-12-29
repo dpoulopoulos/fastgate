@@ -264,7 +264,7 @@ The two routes can answer with these error codes. The status is `502`:
 
 | Error code | Meaning |
 | --- | --- |
-| `provider_unavailable` | A request to the provider failed. |
+| `provider_unavailable` | A request to the provider failed. For example, the token endpoint answered with a 429 status, and named no OAuth error. |
 | `invalid_provider_response` | The provider sent an answer that fastgate cannot use, for example a page that is not JSON, metadata with no token endpoint, or a value of the wrong type. |
 
 The sign-in route can also answer with these error codes. The status is `502`, because the user did
