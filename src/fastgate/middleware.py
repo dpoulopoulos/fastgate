@@ -16,6 +16,7 @@ from fastgate._session import (
     FACTS_SCOPE_KEY,
     SESSION_LIFETIME,
     SessionFacts,
+    adds_session,
     end_invalid_session,
     live_session_id,
     session_id,
@@ -420,7 +421,7 @@ def add_session_middleware(
             f"cookie_name must be one or more letters, digits, or !#$%&'*+-.^_`|~, "
             f"not {cookie_name!r}."
         )
-    if any(_is_session_middleware(middleware.cls) for middleware in app.user_middleware):
+    if adds_session(app):
         raise RuntimeError(
             "The application already has a SessionMiddleware. Starlette has only one session "
             "for each request, so use only add_session_middleware and keep your own values in "
@@ -476,8 +477,3 @@ def _check_seconds(name: str, value: object) -> None:
         )
     if value <= 0:
         raise ValueError(f"{name} must be a positive number of seconds.")
-
-
-def _is_session_middleware(middleware: object) -> bool:
-    """Tell if a middleware of the application is a `SessionMiddleware`."""
-    return isinstance(middleware, type) and issubclass(middleware, SessionMiddleware)

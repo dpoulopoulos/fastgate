@@ -4,13 +4,18 @@ import time
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from pydantic import ValidationError
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.types import ASGIApp
 
 from fastgate import User
 from fastgate._session import (
     FACTS_SCOPE_KEY,
     SESSION_LIFETIME,
     SessionFacts,
+    adds_session,
     clear_user,
     load_user,
     save_user,
@@ -323,3 +328,36 @@ async def test_cleared_user_cannot_be_loaded(request_with_session: Any) -> None:
     await clear_user(request_with_session)
     assert await load_user(request_with_session) is None
     assert request_with_session.session == {}
+
+
+class OwnSessionMiddleware(SessionMiddleware):
+    """A subclass, as an application can have one."""
+
+
+def wrap_in_gzip(app: ASGIApp) -> ASGIApp:
+    """Return a middleware from a function, which `add_middleware` also accepts."""
+    return GZipMiddleware(app)
+
+
+@pytest.mark.parametrize(
+    ("middleware", "options", "expected"),
+    [
+        (SessionMiddleware, {"secret_key": "key"}, True),
+        (OwnSessionMiddleware, {"secret_key": "key"}, True),
+        (GZipMiddleware, {}, False),
+        (wrap_in_gzip, {}, False),
+    ],
+    ids=["session", "subclass", "other class", "function"],
+)
+def test_only_a_session_middleware_adds_a_session(
+    middleware: Any, options: dict[str, str], expected: bool
+) -> None:
+    """A middleware can be a class or a function, and only a session class counts."""
+    app = FastAPI()
+    app.add_middleware(middleware, **options)
+    assert adds_session(app) is expected
+
+
+def test_an_object_without_middleware_adds_no_session() -> None:
+    """A mounted application can be any ASGI application."""
+    assert adds_session(object()) is False

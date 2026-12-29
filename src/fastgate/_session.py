@@ -361,13 +361,17 @@ def _has_own_session(app: object) -> bool:
     The middleware can be around the application, or one that the application
     added with `add_middleware`.
     """
-    for layer in _layers(app):
-        if isinstance(layer, SessionMiddleware):
-            return True
-        for middleware in getattr(layer, "user_middleware", ()):
-            if isinstance(middleware.cls, type) and issubclass(middleware.cls, SessionMiddleware):
-                return True
-    return False
+    layers = _layers(app)
+    return any(isinstance(layer, SessionMiddleware) or adds_session(layer) for layer in layers)
+
+
+def adds_session(app: object) -> bool:
+    """Tell if an application added a `SessionMiddleware` with `add_middleware`.
+
+    A middleware can also be a function, so look first if it is a class.
+    """
+    added = (middleware.cls for middleware in getattr(app, "user_middleware", ()))
+    return any(isinstance(cls, type) and issubclass(cls, SessionMiddleware) for cls in added)
 
 
 def _routes_behind(route: object) -> Iterable[object]:
