@@ -13,6 +13,7 @@ from conftest import SECRET_KEY, Clock, FakeIdP, add_me_route, make_app, open_br
 from fastapi import FastAPI, Request
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -234,4 +235,59 @@ async def test_search_ends_for_a_middleware_that_wraps_itself(
     app.mount("/loop", Loop())
     async with open_browser(app) as c:
         await sign_in(idp, c, "")
+        assert (await c.get("/me")).status_code == 200
+
+
+async def test_portal_mounted_before_the_routes_does_not_end_the_search(
+    idp: FakeIdP, provider: Provider, portal: FastAPI, mount_portal: MountPortal
+) -> None:
+    """The main application finds its client also in the routes after the portal."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key=SECRET_KEY)
+    mount_portal(app, portal, None)
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+    await assert_customer_stays_in_the_portal(idp, app)
+
+
+async def test_mounted_session_without_routes_uses_the_clients_of_the_outer_application(
+    idp: FakeIdP, provider: Provider, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """A panel with its own session does not accept the user of a different client."""
+    panel = FastAPI()
+    panel.add_middleware(
+        SessionMiddleware,
+        secret_key=SECRET_KEY,
+        session_cookie="__Host-fastgate_session",
+        https_only=True,
+    )
+    add_me_route(panel)
+    app = make_app(provider)
+    app.mount("/panel", panel)
+    config = make_config(client_id="other-client")
+    service = make_app(Provider(config, transport=httpx2.MockTransport(idp.handle)))
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "")
+        assert (await c.get("/panel/me")).status_code == 200
+    async with open_browser(service) as other:
+        await sign_in(idp, other, "")
+        async with open_browser(app, cookies=other.cookies) as c:
+            assert (await c.get("/panel/me")).status_code == 401
+
+
+def gzip_function(app: ASGIApp) -> ASGIApp:
+    """Return a middleware from a function, which `add_middleware` also accepts."""
+    return GZipMiddleware(app)
+
+
+@pytest.mark.parametrize("middleware", [GZipMiddleware, gzip_function], ids=["class", "function"])
+async def test_mounted_application_with_another_middleware_shares_the_main_session(
+    middleware: Callable[..., ASGIApp], idp: FakeIdP, provider: Provider, portal: FastAPI
+) -> None:
+    """A middleware that is not a session does not give the application one of its own."""
+    app = make_app(provider)
+    portal.add_middleware(middleware)
+    app.mount("/portal", portal)
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "/portal")
         assert (await c.get("/me")).status_code == 200
