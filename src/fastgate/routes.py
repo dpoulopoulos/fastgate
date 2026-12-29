@@ -15,6 +15,7 @@ from fastgate._session import (
     CLIENT_ATTRIBUTE,
     clear_user,
     has_sign_in_values,
+    has_wrong_sign_in_key,
     is_configured_client,
     save_user,
     sign_in_request,
@@ -38,6 +39,13 @@ _NO_SIGN_IN_VALUES = (
     "localhost), the application uses plain HTTP with https_only=True, or, only with the "
     "SessionMiddleware of Starlette, the sign-in made the session cookie larger than a "
     "browser accepts."
+)
+
+# The text for a callback from a browser whose sign-in values have a wrong signature.
+_WRONG_KEY = (
+    "This browser sent the values of a sign-in in progress, but a different secret key signed "
+    "them. All the processes and all the servers of the application need the same secret_key. "
+    "Do not make a new key each time the application starts."
 )
 
 
@@ -107,6 +115,8 @@ def create_router(
         try:
             token = await provider.client.authorize_access_token(sign_in_request(request))
         except MismatchingStateError as error:
+            if has_wrong_sign_in_key(request):
+                raise _rejected(400, error.error, _WRONG_KEY) from error
             if sign_in_in_progress:
                 raise _provider_failure(error, authlib_status=400) from error
             raise _rejected(400, error.error, _NO_SIGN_IN_VALUES) from error
