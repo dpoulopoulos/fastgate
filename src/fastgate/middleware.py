@@ -203,8 +203,9 @@ class _SessionKeeper:
             last_seen = cookie.read(scope, started_with)
             if last_seen is not None:
                 activity[started_with] = last_seen
-        end_invalid_session(scope)
+        # Set this first. The check below asks whose session the request has.
         scope[OWN_SESSION_SCOPE_KEY] = scope.get("session")  # A lifespan has none.
+        end_invalid_session(scope)
         if scope["type"] != "http":
             # A WebSocket connection sends no cookie, so it is not activity.
             await self.app(scope, receive, send)

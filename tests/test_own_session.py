@@ -9,8 +9,8 @@ from collections.abc import Callable
 
 import httpx2
 import pytest
-from conftest import SECRET_KEY, FakeIdP, add_me_route, make_app, open_browser
-from fastapi import FastAPI
+from conftest import SECRET_KEY, Clock, FakeIdP, add_me_route, make_app, open_browser
+from fastapi import FastAPI, Request
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -139,14 +139,52 @@ async def test_customer_cannot_use_the_main_application(
     await assert_customer_stays_in_the_portal(idp, app)
 
 
-@pytest.mark.parametrize("mount", [add_fastgate_session, add_fastgate_session_behind_cors])
 async def test_customer_cannot_use_the_main_application_with_an_idle_timeout(
-    mount: MountPortal, idp: FakeIdP, provider: Provider, portal: FastAPI
+    idp: FakeIdP, provider: Provider, portal: FastAPI, mount_portal: MountPortal
 ) -> None:
-    """The renamed activity cookie of the portal does not help the customer."""
+    """The idle timeout of the main application does not sign the customer out of the portal.
+
+    The renamed activity cookie of the portal also does not help the customer.
+    """
     app = make_app(provider, idle_timeout=900)
-    mount(app, portal, 900)
+    mount_portal(app, portal, 900)
     await assert_customer_stays_in_the_portal(idp, app)
+
+
+async def test_portal_does_not_use_the_max_age_of_the_main_application(
+    clock: Clock, idp: FakeIdP, provider: Provider, portal: FastAPI, mount_portal: MountPortal
+) -> None:
+    """A customer stays signed in to the portal after the `max_age` of the main application."""
+    app = make_app(provider, max_age=600)
+    mount_portal(app, portal, None)
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "/portal")
+        clock.advance(601)
+        assert (await c.get("/portal/me")).status_code == 200
+
+
+async def test_idle_timeout_of_the_portal_removes_the_values_of_its_session(
+    clock: Clock, idp: FakeIdP, provider: Provider, portal: FastAPI
+) -> None:
+    """A mounted fastgate session checks its own idle timeout before its routes run."""
+
+    @portal.post("/cart")
+    async def add_to_cart(request: Request) -> None:
+        request.session["cart"] = ["book"]
+
+    @portal.get("/cart")
+    async def cart(request: Request) -> list[str]:
+        items: list[str] = request.session.get("cart", [])
+        return items
+
+    app = make_app(provider)
+    add_fastgate_session(app, portal, 600)
+    async with open_browser(app) as c:
+        await sign_in(idp, c, "/portal")
+        await c.post("/portal/cart")
+        assert (await c.get("/portal/cart")).json() == ["book"]
+        clock.advance(601)
+        assert (await c.get("/portal/cart")).json() == []
 
 
 async def test_service_without_routes_accepts_its_users_after_it_mounts_a_portal(
