@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dpoulopoulos/fastgate/main/docs/source/_static/logo.svg" alt="fastgate logo" width="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dpoulopoulos/fastgate/main/docs/source/_static/logo-wordmark-dark.svg">
+    <img src="https://raw.githubusercontent.com/dpoulopoulos/fastgate/main/docs/source/_static/logo-wordmark-light.svg" alt="fastgate" width="280">
+  </picture>
 </p>
-
-<h1 align="center">fastgate</h1>
 
 <p align="center">
   <a href="https://pypi.org/project/fastgate/"><img src="https://img.shields.io/pypi/v/fastgate" alt="PyPI version"></a>
