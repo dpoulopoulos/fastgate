@@ -9,7 +9,7 @@ variable or from an argument.
 
 | Environment variable | Argument | Required | Description |
 | --- | --- | --- | --- |
-| `FASTGATE_ISSUER` | `issuer` | Yes | The issuer URL of the provider, exactly as the provider publishes it. It must be an absolute URL that starts with `https://` or `http://`, with no white space, no fragment (`#`), and no `{`, `}`, `<`, or `>` in it. A port, if there is one, must be a number from 1 to 65535. |
+| `FASTGATE_ISSUER` | `issuer` | Yes | The issuer URL of the provider, exactly as the provider publishes it. It must be an absolute URL that starts with `https://` or `http://`, with no white space, no query (`?`), no fragment (`#`), and no `{`, `}`, `<`, or `>` in it. A port, if there is one, must be a number from 1 to 65535. |
 | `FASTGATE_CLIENT_ID` | `client_id` | Yes | The client ID that the provider gave to your application. |
 | `FASTGATE_CLIENT_SECRET` | `client_secret` | Yes | The client secret that the provider gave to your application. |
 | `FASTGATE_REDIRECT_URI` | `redirect_uri` | Yes | The callback URL of your application. It must be an absolute URL that starts with `https://` or `http://`, with no white space, no fragment (`#`), and no `{`, `}`, `<`, or `>` in it. A port, if there is one, must be a number from 1 to 65535. Register the same URL at the provider. |

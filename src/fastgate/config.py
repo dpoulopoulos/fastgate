@@ -95,6 +95,14 @@ class ProviderConfig(BaseSettings):
             )
         return value
 
+    @field_validator("issuer")
+    @classmethod
+    def _refuse_query(cls, issuer: str) -> str:
+        """Reject an issuer with a query, because the well-known path comes after the issuer."""
+        if "?" in issuer:
+            raise ValueError("must have no query (?) in it")
+        return issuer
+
     @field_validator("scopes")
     @classmethod
     def _require_openid(cls, scopes: tuple[str, ...]) -> tuple[str, ...]:
