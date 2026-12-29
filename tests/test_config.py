@@ -134,6 +134,10 @@ def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) 
         ("redirect_uri", "https://app.example.com/auth/callback#top"),
         ("redirect_uri", "https://app.example.com/auth/callback#"),
         ("issuer", "https://idp.example.com/realms/main#top"),
+        # A placeholder that nothing replaced.
+        ("issuer", "https://login.microsoftonline.com/<tenant-id>/v2.0"),
+        ("issuer", "https://<your-keycloak>/realms/main"),
+        ("redirect_uri", "https://app.example.com/<path>/callback"),
         # White space inside.
         ("redirect_uri", "https://app.example.com/auth /callback"),
         ("redirect_uri", "https://app.example.com/auth\n/callback"),

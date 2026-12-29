@@ -21,8 +21,9 @@ _NonEmptyStr = Annotated[str, Field(min_length=1)]
 # and an IPv6 address can end with a zone such as `%25eth0`. A variable that nothing
 # replaced, such as `${HOST}` or `%HOST%`, does not match.
 _HOST = re.compile(r"[\w.-]+|[0-9a-f:.]+(%[\w.-]+)?")
-# White space, the start of a fragment, and the braces of a variable that nothing replaced.
-_NOT_IN_A_URL = re.compile(r"[\s#{}]")
+# White space, the start of a fragment, the braces of a variable that nothing replaced,
+# and the `<` and `>` of a placeholder.
+_NOT_IN_A_URL = re.compile(r"[\s#{}<>]")
 
 
 def is_usable_url(value: object) -> bool:
@@ -78,9 +79,10 @@ class ProviderConfig(BaseSettings):
         """Reject a value that is not an absolute HTTP or HTTPS URL that a request can use.
 
         This finds a mistake at startup, and not at the first sign-in: a
-        variable that nothing replaced such as `${PORT}`, a wrong port, white
-        space, or a fragment. RFC 6749 does not permit a fragment in the
-        redirect URI, and OIDC Discovery does not permit one in the issuer.
+        variable that nothing replaced such as `${PORT}`, a placeholder such as
+        `<tenant-id>`, a wrong port, white space, or a fragment. RFC 6749 does not
+        permit a fragment in the redirect URI, and OIDC Discovery does not permit one
+        in the issuer.
 
         The value stays as it is, because the issuer must be equal to the
         `iss` claim.
@@ -89,7 +91,7 @@ class ProviderConfig(BaseSettings):
             raise ValueError(
                 "must be an absolute URL that starts with https:// or http://, with a "
                 "host name, with a port from 1 to 65535 if it has a port, and with no "
-                "white space, no fragment (#), and no { or } in it"
+                "white space, no fragment (#), and no {, }, <, or > in it"
             )
         return value
 
