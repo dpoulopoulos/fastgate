@@ -17,7 +17,7 @@ import pytest
 from fastapi import Depends, FastAPI, Request
 from itsdangerous import URLSafeSerializer
 from joserfc import jwt
-from joserfc.jwk import RSAKey
+from joserfc.jwk import ECKey, OKPKey, RSAKey
 
 from fastgate import (
     Provider,
@@ -109,7 +109,7 @@ class FakeIdP:
             "id_token_signing_alg_values_supported": ["RS256"],
         }
         self.calls: list[str] = []
-        self.signing_key = SIGNING_KEY
+        self.signing_key: ECKey | OKPKey | RSAKey = SIGNING_KEY
         self.claims: dict[str, Any] = {}
         self.token_response: dict[str, Any] = {}
         self.token_requests: list[dict[str, str]] = []
@@ -122,7 +122,7 @@ class FakeIdP:
         self.deny = False
         self._codes: dict[str, dict[str, str]] = {}
 
-    def use_key(self, key: RSAKey) -> None:
+    def use_key(self, key: ECKey | OKPKey | RSAKey) -> None:
         """Change the signing key, as a provider does from time to time."""
         self.signing_key = key
         self.jwks = {"keys": [key.as_dict(private=False)]}
@@ -207,9 +207,14 @@ class FakeIdP:
             "email": "ada@example.com",
             "name": "Ada Lovelace",
         }
-        header = _merge({"alg": "RS256"}, {"kid": self.signing_key.kid})
+        header = _merge({"alg": self.signing_key.alg}, {"kid": self.signing_key.kid})
         id_token = jwt.encode(
-            header, _merge(claims, self.claims), self.signing_key, encoder_cls=_EscapingEncoder
+            header,
+            _merge(claims, self.claims),
+            self.signing_key,
+            # Without the list, joserfc does not sign with EdDSA.
+            algorithms=[header["alg"]],
+            encoder_cls=_EscapingEncoder,
         )
         response = {
             "access_token": "access-token-1",
