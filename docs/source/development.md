@@ -63,3 +63,24 @@ user:~$ uv run sphinx-build -W docs/source docs/build/html
 ```
 
 Then open `docs/build/html/index.html` in your browser.
+
+## Release a Version
+
+A push of a version tag starts the "Release" workflow. The workflow runs the CI, builds the
+package, publishes it to [PyPI](https://pypi.org/project/fastgate/), and creates a GitHub release.
+
+1. Change the `version` in `pyproject.toml`, and run `uv lock`. Merge that change into `main`.
+
+1. Make a tag with the same version on `main`, and push it:
+
+    ```console
+    user:~$ git tag v0.2.0
+    user:~$ git push origin v0.2.0
+    ```
+
+1. Open the workflow run on GitHub, and approve the `pypi` environment.
+
+```{warning}
+PyPI does not accept the same version twice. The workflow stops if the tag does not agree with the
+version in `pyproject.toml`.
+```
