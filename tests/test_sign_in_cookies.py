@@ -287,7 +287,7 @@ async def test_sign_in_cookie_with_a_wrong_value_is_ignored(
 ) -> None:
     """A cookie counts only with its own signature, and only for its own `state`."""
     await browser.get(await sign_in())
-    await sign_in()
+    other_url = await sign_in()
     ((other_name, other_value),) = (
         item for item in browser.cookies.items() if item[0].startswith(PREFIX)
     )
@@ -301,6 +301,9 @@ async def test_sign_in_cookie_with_a_wrong_value_is_ignored(
     }[source]
     browser.cookies.delete(name)
     browser.cookies.set(name, value, domain="app.example.com")
+    if source == "another sign-in":
+        browser.cookies.delete(other_name)
+        callback_url = other_url
     assert (await browser.get(callback_url)).status_code == 400
 
 
@@ -396,7 +399,7 @@ class TestSessionOfStarlette:
         """A cookie counts only with its own signature, and only for its own `state`."""
         await browser.get(await sign_in())
         session = browser.cookies["session"]
-        await sign_in()
+        other_url = await sign_in()
         ((other_name, other_value),) = (
             item for item in browser.cookies.items() if item[0].startswith(self.PREFIX)
         )
@@ -409,6 +412,9 @@ class TestSessionOfStarlette:
         }[source]
         browser.cookies.delete(name)
         browser.cookies.set(name, value, domain="app.example.com")
+        if source == "another sign-in":
+            browser.cookies.delete(other_name)
+            callback_url = other_url
         assert (await browser.get(callback_url)).status_code == 400
 
     @pytest.mark.parametrize(
