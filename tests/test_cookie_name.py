@@ -1,5 +1,6 @@
 """Tests for the names of the cookies, which an application can choose."""
 
+import string
 from collections.abc import Callable
 from typing import Any
 
@@ -58,6 +59,17 @@ async def test_cookie_name_is_part_of_the_names_of_both_cookies(
     session, activity = sorted(response.cookies, key=lambda name: "_activity_" in name)
     assert session == f"{prefix}shop_session"
     assert activity.startswith(f"{prefix}shop_activity_")
+
+
+async def test_cookie_name_can_have_each_permitted_character(
+    provider: Provider, idp: FakeIdP
+) -> None:
+    """The documentation permits letters, digits, and these other characters."""
+    cookie_name = string.ascii_letters + string.digits + "!#$%&'*+-.^_`|~"
+    async with open_browser(make_app(provider, cookie_name=cookie_name)) as c:
+        response = await c.get("/auth/login")
+        await c.get(idp.authorize(response.headers["location"]))
+        assert (await c.get("/me")).status_code == 200
 
 
 @pytest.mark.parametrize(
