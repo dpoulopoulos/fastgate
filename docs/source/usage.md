@@ -227,7 +227,7 @@ error code in JSON:
 | Status | When |
 | --- | --- |
 | `400` | A security check failed, or the provider reported an error. Only the callback route answers with this status. |
-| `502` | fastgate could not reach the provider, or the provider sent an answer that is not usable. |
+| `502` | fastgate could not reach the provider, the provider sent an answer that is not usable, or fastgate refused the provider metadata. |
 
 Here are some error codes that you can see from the callback route:
 
@@ -279,8 +279,10 @@ The two routes can answer with these error codes. The status is `502`:
 | `provider_unavailable` | A request to the provider failed. For example, the token endpoint answered with a 429 status, and named no OAuth error. |
 | `invalid_provider_response` | The provider sent an answer that fastgate cannot use, for example a page that is not JSON, metadata with no token endpoint, or a value of the wrong type. |
 
-The sign-in route can also answer with these error codes. The status is `502`, because the user did
-not cause the error:
+If fastgate refuses the provider metadata, the two routes answer with these error codes. The status
+is `502`, because the user did not cause the error. The callback route reads the metadata only in a
+process that does not have it yet, for example after a restart. An error code in the callback URL
+gives `400`, also if it is one of these:
 
 | Error code | Meaning |
 | --- | --- |

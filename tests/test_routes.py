@@ -1089,6 +1089,57 @@ async def test_each_bad_gateway_is_logged_with_its_cause(
     assert isinstance(record.exc_info[1], cause)
 
 
+@pytest.mark.parametrize(
+    ("field", "wrong_value", "error"),
+    [
+        ("issuer", "https://evil.example.com", "mismatching_issuer"),
+        ("token_endpoint", "http://idp.example.com/token", "insecure_endpoint"),
+        (
+            "token_endpoint_auth_methods_supported",
+            ["private_key_jwt"],
+            "unsupported_token_auth_method",
+        ),
+    ],
+    ids=["another issuer", "cleartext token endpoint", "unsupported auth method"],
+)
+async def test_callback_with_refused_metadata_is_a_bad_gateway(
+    field: str,
+    wrong_value: object,
+    error: str,
+    idp: FakeIdP,
+    make_config: Callable[..., ProviderConfig],
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A process with no metadata yet reads it in the callback. The user did not cause this."""
+    url = await sign_in()
+    idp.metadata[field] = wrong_value
+    provider = Provider(make_config(), transport=httpx2.MockTransport(idp.handle))
+    async with open_browser(make_app(provider), cookies=browser.cookies) as new_process:
+        response = await new_process.get(url)
+    assert response.status_code == 502
+    assert error_of(response) == error
+    assert idp.token_requests == []
+    (record,) = caplog.records
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+
+
+@pytest.mark.parametrize(
+    "error", ["mismatching_issuer", "insecure_endpoint", "unsupported_token_auth_method"]
+)
+async def test_metadata_error_code_in_the_callback_url_is_a_bad_request(
+    error: str, browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A visitor selects the code in the URL, so it must not make a 502 or an `ERROR` record."""
+    response = await browser.get(f"/auth/callback?error={error}")
+    assert response.status_code == 400
+    assert error_of(response) == error
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+
+
 async def test_rejected_callback_is_logged_as_a_warning(
     browser: httpx2.AsyncClient, sign_in: SignIn, caplog: pytest.LogCaptureFixture
 ) -> None:
