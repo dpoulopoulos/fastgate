@@ -294,7 +294,7 @@ class _OIDCApp(StarletteOAuth2App):
             return
         try:
             await self.fetch_jwk_set(force=True)
-        except PROVIDER_ERRORS:
+        except BaseException:  # Also a cancelled request of a visitor.
             # The keys are still the old ones. Keep the old time too, so that
             # the next refresh tries again.
             self.server_metadata["_loaded_at"] = loaded_at
