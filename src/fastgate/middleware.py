@@ -132,14 +132,20 @@ class _ActivityCookie(_SignedCookies):
         seen = content.get("seen")
         return seen if isinstance(seen, int) else None
 
-    def header(self, session: str) -> str:
-        """Return the `Set-Cookie` value that saves this moment for the session."""
-        content = {"sid": session, "seen": int(time.time())}
-        return self._saving_header(self._name_prefix + session, content)
+    def headers(self, before: str | None, live: str | None) -> list[str]:
+        """Return the `Set-Cookie` values that save this moment and delete an ended session.
 
-    def deletion_header(self, session: str) -> str:
-        """Return the `Set-Cookie` value that deletes the cookie of the session."""
-        return self._deletion_header(self._name_prefix + session)
+        Args:
+            before: The ID of the session that the browser sent.
+            live: The ID of the session that is live when the answer starts.
+        """
+        headers = []
+        if live is not None:
+            content = {"sid": live, "seen": int(time.time())}
+            headers.append(self._saving_header(self._name_prefix + live, content))
+        if before is not None and before != live:
+            headers.append(self._deletion_header(self._name_prefix + before))
+        return headers
 
 
 class _SignInCookies(_SignedCookies):
@@ -270,10 +276,7 @@ class _SessionKeeper:
                     activity[started_with] = int(time.time())
                 live = live_session_id(scope)
                 varies = varies or started_with is not None or live is not None
-                if live is not None:
-                    cookies.append(cookie.header(live))
-                if started_with is not None and started_with != live:
-                    cookies.append(cookie.deletion_header(started_with))
+                cookies += cookie.headers(started_with, live)
             if varies:
                 headers.add_vary_header("Cookie")
             for value in cookies:
