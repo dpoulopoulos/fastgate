@@ -136,32 +136,6 @@ cp examples/.env.example examples/.env  # Then fill in the values.
 uv run --env-file examples/.env --with uvicorn uvicorn --app-dir examples app:app
 ```
 
-## Development
-
-fastgate uses [uv](https://docs.astral.sh/uv/) and supports Python 3.11 and
-newer.
-
-```bash
-git clone git@github.com:dpoulopoulos/fastgate.git
-cd fastgate
-uv sync
-```
-
-Run the checks:
-
-```bash
-uv run ruff check
-uv run ruff format --check
-uv run mypy src
-uv run pytest
-```
-
-Build the documentation:
-
-```bash
-uv run sphinx-build -W docs/source docs/build/html
-```
-
 ## License
 
 fastgate has the [Apache License 2.0](LICENSE).
