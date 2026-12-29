@@ -76,6 +76,22 @@ async def test_request_after_sign_in_does_not_renew_the_cookie(
     assert "set-cookie" not in response.headers
 
 
+async def test_answer_that_reads_the_session_varies_on_the_cookie(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A shared cache must not give the answer for one user to another person.
+
+    Without an idle timeout, only Starlette adds the header.
+    """
+    response = await browser.get("/me")
+    assert response.status_code == 401
+    assert response.headers["vary"] == "Cookie"
+    await browser.get(await sign_in())
+    response = await browser.get("/me")
+    assert response.status_code == 200
+    assert response.headers["vary"] == "Cookie"
+
+
 async def test_cookie_of_another_subdomain_does_not_replace_the_session(
     browser: httpx2.AsyncClient,
     other_browser: httpx2.AsyncClient,
