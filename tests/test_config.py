@@ -81,6 +81,25 @@ def test_scopes_must_include_openid(make_config: MakeConfig) -> None:
         make_config(scopes=("profile",))
 
 
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        ("openid", "profile email"),
+        ("openid", "openid profile email"),
+        ("openid profile email",),
+        ("openid", "email "),
+        ("openid", ""),
+    ],
+)
+def test_each_item_of_scopes_must_be_one_scope(
+    make_config: MakeConfig, scopes: tuple[str, ...]
+) -> None:
+    """The callback looks for each scope as an item, so an item cannot hold two scopes."""
+    with pytest.raises(ValidationError, match="one scope in each item") as error:
+        make_config(scopes=scopes)
+    assert [line["loc"] for line in error.value.errors()] == [("scopes",)]
+
+
 @pytest.mark.parametrize("field", ["issuer", "client_id", "client_secret", "redirect_uri"])
 def test_required_fields_cannot_be_empty(field: str, make_config: MakeConfig) -> None:
     """An empty required field is a configuration error."""

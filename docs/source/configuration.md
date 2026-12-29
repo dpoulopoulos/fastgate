@@ -50,6 +50,9 @@ config = ProviderConfig(
 
 The scopes tell the provider which data about the user you want. They must include `openid`.
 
+Each item of `scopes` is one scope, with no white space in it. Write `("openid", "profile", "email")`,
+and not `("openid", "profile email")`. fastgate refuses the second one when the application starts.
+
 In the environment, `FASTGATE_SCOPES` is a JSON list:
 
 ```bash
