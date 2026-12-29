@@ -2,10 +2,11 @@
 
 import httpx2
 import pytest
-from conftest import Clock, SignIn, make_app
+from conftest import SECRET_KEY, Clock, SignIn, make_app, open_browser
 from fastapi import FastAPI, Request
+from itsdangerous import TimestampSigner
 
-from fastgate import Provider
+from fastgate import Provider, add_session_middleware
 
 pytestmark = pytest.mark.anyio
 
@@ -48,6 +49,52 @@ async def test_user_is_signed_out_after_max_age(
     await browser.get(await sign_in())
     clock.advance(MAX_AGE + 100)
     assert (await browser.get("/me")).status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("seconds_behind", "status_code"), [(0.01, 200), (1, 200), (120, 200), (121, 401)]
+)
+async def test_session_cookie_from_a_clock_that_is_ahead_is_valid_for_two_minutes(
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+    seconds_behind: float,
+    status_code: int,
+) -> None:
+    """The clocks of two servers are never equal, so a cookie from the future can be valid."""
+    await browser.get(await sign_in())
+    clock.advance(-seconds_behind)
+    assert (await browser.get("/me")).status_code == status_code
+
+
+async def test_write_at_a_server_that_is_behind_does_not_sign_the_user_out(
+    browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """A refused cookie would give an empty session, which then replaces the cookie."""
+    await browser.get(await sign_in())
+    clock.advance(-1)
+    await browser.post("/cart")
+    clock.advance(60)
+    assert (await browser.get("/me")).status_code == 200
+
+
+async def test_session_cookie_is_signed_with_the_same_text_of_the_key_as_in_starlette() -> None:
+    """Starlette signs with `str(secret_key)`, which a `str` subclass can change."""
+
+    class Key(str):
+        def __str__(self) -> str:
+            return "the-text-of-the-key-that-starlette-signs-with"
+
+    app = FastAPI()
+    add_session_middleware(app, secret_key=Key(SECRET_KEY))
+
+    @app.get("/theme")
+    async def set_theme(request: Request) -> None:
+        request.session["theme"] = "dark"
+
+    async with open_browser(app) as browser:
+        cookie = (await browser.get("/theme")).cookies["__Host-fastgate_session"]
+    assert TimestampSigner(str(Key(SECRET_KEY))).validate(cookie)
 
 
 async def test_new_sign_in_that_does_not_finish_does_not_make_the_session_longer(
