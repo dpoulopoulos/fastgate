@@ -80,13 +80,22 @@ class _SignedCookies:
 
     _KIND: str
 
-    def __init__(self, secret_key: str, max_age: int, https_only: bool, cookie_name: str) -> None:
-        """Make the signer and the attributes of the cookies."""
+    def __init__(
+        self, secret_key: str | list[bytes], max_age: int, name_start: str, flags: str
+    ) -> None:
+        """Make the signer and the attributes of the cookies.
+
+        Args:
+            secret_key: The key that signs the cookies, or a list of keys. The last one signs.
+            max_age: The lifetime of the cookies, in seconds.
+            name_start: The start of the names, before the kind.
+            flags: The attributes of the cookies, without the lifetime.
+        """
         # The salt makes the signature different from the ones of the other cookies.
         self._serializer = URLSafeSerializer(secret_key, salt=f"fastgate.{self._KIND}")
-        self._name_prefix = _cookie_name(f"{cookie_name}_{self._KIND}_", https_only)
+        self._name_prefix = f"{name_start}_{self._KIND}_"
         self._max_age = max_age
-        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+        self._flags = flags
 
     def _content(self, value: str) -> Any:
         """Return the content of a cookie, or `None` if its signature is wrong."""
@@ -311,21 +320,23 @@ class _SessionMiddleware(SessionMiddleware):
 
         Each request goes through `_SessionKeeper`.
         """
+        name_start = _cookie_name(cookie_name, https_only)
+        flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
         activity_cookie = (
             None
             if idle_timeout is None
-            else _ActivityCookie(secret_key, idle_timeout, https_only, cookie_name)
+            else _ActivityCookie(secret_key, idle_timeout, name_start, flags)
         )
         super().__init__(
             _SessionKeeper(
                 app,
-                _SignInCookies(secret_key, _SIGN_IN_STATE_LIFETIME, https_only, cookie_name),
+                _SignInCookies(secret_key, _SIGN_IN_STATE_LIFETIME, name_start, flags),
                 activity_cookie,
                 max_age,
                 idle_timeout,
             ),
             secret_key=secret_key,
-            session_cookie=_cookie_name(f"{cookie_name}_session", https_only),
+            session_cookie=f"{name_start}_session",
             max_age=max_age,
             same_site="lax",
             https_only=https_only,
