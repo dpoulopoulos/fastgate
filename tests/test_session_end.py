@@ -155,6 +155,14 @@ async def test_values_of_a_visitor_stay(browser: httpx2.AsyncClient, clock: Cloc
     assert (await browser.get("/note")).json()["cart"] == "book"
 
 
+async def test_401_to_a_visitor_does_not_send_the_cookie(browser: httpx2.AsyncClient) -> None:
+    """The 401 can be late. After a sign-in, an old cookie would sign the user out again."""
+    await browser.post("/cart")
+    response = await browser.get("/me")
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+
+
 @pytest.mark.parametrize("session_options", [{"max_age": 900}])
 async def test_sign_in_in_progress_can_finish_after_the_old_session_ended(
     browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
