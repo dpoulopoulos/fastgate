@@ -13,7 +13,11 @@ from urllib.parse import urlsplit
 import anyio
 import httpx2
 from authlib.common.errors import AuthlibBaseError
-from authlib.integrations.base_client import MismatchingIssuerError
+from authlib.integrations.base_client import (
+    InvalidTokenError,
+    MismatchingIssuerError,
+    UnsupportedTokenTypeError,
+)
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
 from joserfc.jwk import JWKRegistry
@@ -77,6 +81,10 @@ class RefusedMetadataError(OAuthError):
 # The errors for metadata that fastgate refuses. The user did not cause them. A
 # visitor can put the same error codes in the callback URL, so use the types.
 METADATA_ERRORS = (MismatchingIssuerError, RefusedMetadataError)
+
+# The errors for a token answer that fastgate cannot use for the UserInfo request:
+# it has no access token, or one that is not a bearer token or is already too old.
+ACCESS_TOKEN_ERRORS = (InvalidTokenError, UnsupportedTokenTypeError)
 
 
 class _Outcome:

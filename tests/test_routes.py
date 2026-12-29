@@ -1004,6 +1004,28 @@ async def test_callback_with_an_answer_of_the_wrong_type_is_a_bad_gateway(
 
 
 @pytest.mark.parametrize(
+    "token_response",
+    [{"access_token": None}, {"token_type": "DPoP"}, {"expires_in": -1}],
+    ids=["no access token", "not a bearer token", "already expired"],
+)
+async def test_callback_with_an_access_token_that_is_not_usable_is_a_bad_gateway(
+    token_response: dict[str, Any],
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only the UserInfo request needs the access token. The user did not cause the error."""
+    idp.claims["email"] = None
+    idp.token_response = token_response
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert error_of(response) == "invalid_provider_response"
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert (await browser.get("/me")).status_code == 401
+
+
+@pytest.mark.parametrize(
     ("claim", "value"),
     [
         ("sub", 12345),
@@ -1155,9 +1177,16 @@ async def test_callback_with_refused_metadata_is_a_bad_gateway(
 
 
 @pytest.mark.parametrize(
-    "error", ["mismatching_issuer", "insecure_endpoint", "unsupported_token_auth_method"]
+    "error",
+    [
+        "mismatching_issuer",
+        "insecure_endpoint",
+        "unsupported_token_auth_method",
+        "unsupported_token_type",
+        "token_invalid",
+    ],
 )
-async def test_metadata_error_code_in_the_callback_url_is_a_bad_request(
+async def test_bad_gateway_error_code_in_the_callback_url_is_a_bad_request(
     error: str, browser: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A visitor selects the code in the URL, so it must not make a 502 or an `ERROR` record."""
