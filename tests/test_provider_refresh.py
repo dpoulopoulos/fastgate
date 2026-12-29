@@ -123,6 +123,35 @@ async def test_sign_in_works_one_day_after_a_key_change_that_no_key_id_shows(
     assert (await browser.get("/me")).status_code == 200
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://idp.example.com:99999/token",
+        "https:///token",
+        "https://${HOST}/token",
+        None,
+    ],
+    ids=["wrong port", "no host", "variable", "no endpoint"],
+)
+async def test_sign_in_continues_when_the_new_token_endpoint_is_not_usable(
+    url: str | None,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refresh that brings a wrong endpoint keeps the one that works."""
+    assert (await browser.get(await sign_in())).status_code == 303
+    clock.advance(DAY)
+    if url is None:
+        del idp.metadata["token_endpoint"]
+    else:
+        idp.metadata["token_endpoint"] = url
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
 async def test_login_works_when_the_provider_is_down_at_the_refresh(
     idp: FakeIdP, browser: httpx2.AsyncClient, clock: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
