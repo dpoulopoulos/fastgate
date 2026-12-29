@@ -232,21 +232,7 @@ class _SessionKeeper:
         answer does not send the session cookie again.
         """
         cookie = self.activity_cookie
-        started_with = session_id(scope) if cookie is not None else None
-        facts = SessionFacts(
-            app=scope.get("app"),
-            max_age=self.max_age,
-            # Also without an idle timeout, because the outer application can have one.
-            idle_timeout=self.idle_timeout,
-            session=scope.get("session"),  # A lifespan has none.
-        )
-        # The check below needs the facts, so put them in the scope first.
-        scope[FACTS_SCOPE_KEY] = facts
-        activity = facts.activity
-        if cookie is not None and started_with is not None:
-            last_seen = cookie.read(scope, started_with)
-            if last_seen is not None:
-                activity[started_with] = last_seen
+        facts, started_with = self._put_facts(scope)
         end_invalid_session(scope)
         if scope["type"] != "http":
             # A WebSocket connection sends no cookie, so it is not activity.
@@ -268,8 +254,8 @@ class _SessionKeeper:
             current, scope["session"] = scope["session"], session
             cookies = self.sign_in_cookies.headers(sign_ins_before, sign_ins)
             if cookie is not None:
-                if started_with in activity:  # Activity until the answer starts, not ends.
-                    activity[started_with] = int(time.time())
+                if started_with in facts.activity:  # Activity until the answer starts, not ends.
+                    facts.activity[started_with] = int(time.time())
                 cookies += cookie.headers(started_with, live_session_id(scope))
             _add_cookies(message, cookies)
             await send(message)
@@ -277,6 +263,30 @@ class _SessionKeeper:
             scope["session"] = current
 
         await self.app(scope, receive, send_with_session)
+
+    def _put_facts(self, scope: Scope) -> tuple[SessionFacts, str | None]:
+        """Put the facts about the session in the scope.
+
+        Returns:
+            The facts, and the ID of the session that the browser sent. The ID
+            is `None` without a session, and without an idle timeout.
+        """
+        cookie = self.activity_cookie
+        started_with = session_id(scope) if cookie is not None else None
+        facts = SessionFacts(
+            app=scope.get("app"),
+            max_age=self.max_age,
+            # Also without an idle timeout, because the outer application can have one.
+            idle_timeout=self.idle_timeout,
+            session=scope.get("session"),  # A lifespan has none.
+        )
+        # `end_invalid_session` needs the facts, so they are in the scope before it runs.
+        scope[FACTS_SCOPE_KEY] = facts
+        if cookie is not None and started_with is not None:
+            last_seen = cookie.read(scope, started_with)
+            if last_seen is not None:
+                facts.activity[started_with] = last_seen
+        return facts, started_with
 
 
 class _SessionMiddleware(SessionMiddleware):
