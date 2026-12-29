@@ -143,6 +143,9 @@ def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) 
         ("issuer", " https://idp.example.com"),
         # A host that is not a name or an address.
         ("issuer", "http://[::1"),
+        # The HTTP client refuses these.
+        ("issuer", "https://999.999.999.999"),
+        ("redirect_uri", "https://app.example.com/auth/\x00callback"),
     ],
 )
 def test_urls_must_be_usable(field: str, value: str, make_config: MakeConfig) -> None:

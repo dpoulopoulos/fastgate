@@ -4,6 +4,7 @@ import re
 from typing import Annotated, Any, Self
 from urllib.parse import urlsplit
 
+import httpx2
 from pydantic import (
     Field,
     ModelWrapValidatorHandler,
@@ -22,6 +23,26 @@ _NonEmptyStr = Annotated[str, Field(min_length=1)]
 _HOST = re.compile(r"[\w.-]+|[0-9a-f:.]+(%[\w.-]+)?")
 # White space, the start of a fragment, and the braces of a variable that nothing replaced.
 _NOT_IN_A_URL = re.compile(r"[\s#{}]")
+
+
+def is_usable_url(value: object) -> bool:
+    """Tell if the value is an absolute HTTP or HTTPS URL that a request can use.
+
+    The settings and the endpoints in the discovery document use this rule.
+    """
+    if not isinstance(value, str) or _NOT_IN_A_URL.search(value):
+        return False
+    try:
+        parts = urlsplit(value)
+        # `port` raises a `ValueError` if it is not a number from 0 to 65535.
+        port = parts.port
+        # The HTTP client also refuses, for example, a control character or a
+        # wrong IPv4 address.
+        httpx2.URL(value)
+    except (ValueError, httpx2.InvalidURL):
+        return False
+    is_http = parts.scheme in ("http", "https")
+    return is_http and port != 0 and _HOST.fullmatch(parts.hostname or "") is not None
 
 
 class ProviderConfig(BaseSettings):
@@ -64,19 +85,7 @@ class ProviderConfig(BaseSettings):
         The value stays as it is, because the issuer must be equal to the
         `iss` claim.
         """
-        try:
-            parts = urlsplit(value)
-            # `port` raises a `ValueError` if it is not a number from 0 to 65535.
-            usable = (
-                not _NOT_IN_A_URL.search(value)
-                and parts.scheme in ("http", "https")
-                and _HOST.fullmatch(parts.hostname or "") is not None
-                and parts.port != 0
-            )
-        except ValueError:
-            # The text of this error can show a part of the value.
-            usable = False
-        if not usable:
+        if not is_usable_url(value):
             raise ValueError(
                 "must be an absolute URL that starts with https:// or http://, with a "
                 "host name, with a port from 1 to 65535 if it has a port, and with no "
