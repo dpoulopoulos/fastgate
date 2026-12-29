@@ -14,7 +14,7 @@ from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.starlette_client import OAuth, OAuthError, StarletteOAuth2App
 from joserfc.jwk import JWKRegistry
 
-from fastgate.config import ProviderConfig
+from fastgate.config import ProviderConfig, is_usable_url
 
 _logger = logging.getLogger("fastgate")
 
@@ -285,7 +285,7 @@ def _check_endpoints(metadata: dict[str, Any]) -> None:
     Raises:
         OAuthError: If the issuer uses HTTPS and an endpoint does not.
         ValueError: If an endpoint that fastgate needs is not there, or an
-            endpoint is not a URL.
+            endpoint is not a URL that a request can use.
     """
     issuer = str(metadata.get("issuer", ""))
     # `urlsplit` returns the scheme in lower case, so `HTTPS://` is HTTPS too.
@@ -302,8 +302,8 @@ def _check_endpoints(metadata: dict[str, Any]) -> None:
         url = metadata.get(name)
         if name in _REQUIRED_ENDPOINTS and not url:
             raise ValueError(f"The discovery document of the provider has no {name}.")
-        if url is not None and not _is_url(url):
-            raise ValueError(f"The {name} in the discovery document is not a URL.")
+        if url is not None and not is_usable_url(url):
+            raise ValueError(f"The {name} in the discovery document is not a usable URL.")
 
 
 def _warn_about_remote_http(issuer: str) -> None:
@@ -320,17 +320,6 @@ def _warn_about_remote_http(issuer: str) -> None:
             "as each user. Use an HTTPS issuer.",
             issuer,
         )
-
-
-def _is_url(value: object) -> bool:
-    """Tell if the HTTP client can send a request to the value."""
-    if not isinstance(value, str):
-        return False
-    try:
-        httpx2.URL(value)
-    except httpx2.InvalidURL:
-        return False
-    return True
 
 
 def _token_auth_method(metadata: dict[str, Any]) -> str:

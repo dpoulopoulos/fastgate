@@ -819,6 +819,39 @@ async def test_login_with_metadata_that_is_not_usable_is_a_bad_gateway(
 
 
 @pytest.mark.parametrize(
+    ("endpoint", "url"),
+    [
+        ("token_endpoint", "http://127.0.0.1:99999/token"),
+        ("jwks_uri", "http://127.0.0.1:99999/jwks"),
+        ("token_endpoint", "/token"),
+        ("token_endpoint", "http:///token"),
+        ("token_endpoint", "ftp://127.0.0.1/token"),
+        ("token_endpoint", "http://127.0.0.1:0/token"),
+        ("authorization_endpoint", "/authorize"),
+        # The HTTP client refuses these two, also with a correct scheme, host, and port.
+        ("token_endpoint", "http://999.999.999.999/token"),
+        ("token_endpoint", "http://127.0.0.1/\x00token"),
+    ],
+)
+async def test_login_with_an_endpoint_that_no_request_can_use_is_a_bad_gateway(
+    endpoint: str, url: str, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """The sign-in stops before the user goes to the provider, until the document is correct."""
+    issuer = "http://127.0.0.1:8080"
+    idp = FakeIdP(issuer)
+    provider = Provider(make_config(issuer=issuer), transport=httpx2.MockTransport(idp.handle))
+    correct = idp.metadata[endpoint]
+    idp.metadata[endpoint] = url
+    async with open_browser(make_app(provider)) as browser:
+        response = await browser.get("/auth/login")
+        assert response.status_code == 502
+        assert error_of(response) == "invalid_provider_response"
+        assert "location" not in response.headers
+        idp.metadata[endpoint] = correct
+        assert (await browser.get("/auth/login")).status_code == 302
+
+
+@pytest.mark.parametrize(
     ("token_response", "userinfo_answer"),
     [
         ({"id_token": {"sub": "user-1"}}, None),
