@@ -380,6 +380,11 @@ service without fastgate routes cannot do this check, so always use different ke
 `SessionMiddleware` that the sub-application adds with `add_middleware`, and one around it, for
 example `app.mount("/portal", SessionMiddleware(portal, ...))`.
 
+Such a sub-application with fastgate routes does not use the `max_age` and the `idle_timeout` of the
+main application. fastgate has no idle timeout there, and ends the session at the latest 8 hours
+after the sign-in. If the sub-application needs a shorter time limit or an idle timeout, call
+`add_session_middleware` for it.
+
 The main application does not need fastgate for this. An application with the `SessionMiddleware` of
 Starlette can mount an application that uses fastgate, and each of the two keeps its own session.
 The two cookies need different names here too.
