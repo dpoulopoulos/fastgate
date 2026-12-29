@@ -155,7 +155,7 @@ def _remove_values(session: dict[str, object]) -> None:
 def _lifetime(request: Request) -> int:
     """Return how long a new session lives: the smaller of `max_age` and the fixed limit."""
     max_age = request.scope.get(MAX_AGE_SCOPE_KEY)
-    if isinstance(max_age, int):
+    if isinstance(max_age, int) and not _is_other_session(request.scope):
         return min(max_age, SESSION_LIFETIME)
     return SESSION_LIFETIME
 
@@ -163,7 +163,20 @@ def _lifetime(request: Request) -> int:
 def _idle_timeout(scope: Scope) -> int | None:
     """Return the idle timeout of the application in seconds, or `None` if it has none."""
     idle_timeout = scope.get(IDLE_TIMEOUT_SCOPE_KEY)
-    return idle_timeout if isinstance(idle_timeout, int) else None
+    if isinstance(idle_timeout, int) and not _is_other_session(scope):
+        return idle_timeout
+    return None
+
+
+def _is_other_session(scope: Scope) -> bool:
+    """Tell if the session of the request is not the one of the fastgate middleware.
+
+    A mounted application with a different session middleware also gets the
+    scope of the outer application. The facts there are about the outer
+    session, so they do not count for its own one.
+    """
+    own_session = scope.get(OWN_SESSION_SCOPE_KEY)
+    return own_session is not None and scope.get("session") is not own_session
 
 
 def _is_live(saved: dict[str, object], scope: Scope) -> bool:
@@ -303,8 +316,7 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
     application count, so that not all clients are accepted.
     """
     app = scope.get(APP_SCOPE_KEY) or scope.get("app")
-    own_session = scope.get(OWN_SESSION_SCOPE_KEY)
-    if own_session is not None and scope.get("session") is not own_session:
+    if _is_other_session(scope):
         inner = scope.get("app")
         if next(_clients_of(getattr(inner, "routes", ())), None) is not None:
             app = inner
