@@ -46,13 +46,17 @@ For Google, [Sign In with Google](google.md) shows each step in the Google Cloud
 
 ## Install fastgate
 
-fastgate is not on PyPI yet. Make a project, then install fastgate from GitHub, together with a
-server to run your application:
+fastgate is on [PyPI](https://pypi.org/project/fastgate/). Make a project, then install fastgate,
+together with a server to run your application:
 
 ```console
 user:~$ uv init my-app
 user:~$ cd my-app
-user:~$ uv add "fastgate @ git+https://github.com/dpoulopoulos/fastgate" uvicorn
+user:~$ uv add fastgate uvicorn
+```
+
+```{tip}
+If you use pip and not uv, run `pip install fastgate uvicorn` in your virtual environment.
 ```
 
 ## Configure fastgate
