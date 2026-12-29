@@ -1,8 +1,14 @@
-# fastgate
+<p align="center">
+  <img src="https://raw.githubusercontent.com/dpoulopoulos/fastgate/main/docs/source/_static/logo.svg" alt="fastgate logo" width="96">
+</p>
 
-[![PyPI version](https://img.shields.io/pypi/v/fastgate)](https://pypi.org/project/fastgate/)
-[![Python versions](https://img.shields.io/pypi/pyversions/fastgate)](https://pypi.org/project/fastgate/)
-[![License](https://img.shields.io/pypi/l/fastgate)](LICENSE)
+<h1 align="center">fastgate</h1>
+
+<p align="center">
+  <a href="https://pypi.org/project/fastgate/"><img src="https://img.shields.io/pypi/v/fastgate" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/fastgate/"><img src="https://img.shields.io/pypi/pyversions/fastgate" alt="Python versions"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/pypi/l/fastgate" alt="License"></a>
+</p>
 
 User authentication for FastAPI backends, built on OpenID Connect (OIDC).
 
