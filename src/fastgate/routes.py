@@ -20,7 +20,7 @@ from fastgate._session import (
     save_user,
     sign_in_request,
 )
-from fastgate.provider import PROVIDER_ERRORS, Provider
+from fastgate.provider import METADATA_ERRORS, PROVIDER_ERRORS, Provider
 from fastgate.user import User, _without_halves
 
 _logger = logging.getLogger("fastgate")
@@ -91,8 +91,7 @@ def create_router(
                 sign_in_request(request), provider.config.redirect_uri
             )
         except PROVIDER_ERRORS as error:
-            # Wrong metadata is not the fault of the user, so the status is not 400.
-            raise _provider_failure(error, authlib_status=502) from error
+            raise _provider_failure(error) from error
 
     @router.get("/callback")
     async def callback(request: Request) -> RedirectResponse:
@@ -108,7 +107,8 @@ def create_router(
 
         Raises:
             HTTPException: With the status 400 if a check fails, or 502 if a
-                request to the provider fails or its answer is not usable.
+                request to the provider fails, its answer is not usable, or
+                fastgate refuses its metadata.
         """
         # Authlib deletes the values, so look before the call.
         sign_in_in_progress = has_sign_in_values(request)
@@ -118,16 +118,16 @@ def create_router(
             if has_wrong_sign_in_key(request):
                 raise _rejected(400, error.error, _WRONG_KEY) from error
             if sign_in_in_progress:
-                raise _provider_failure(error, authlib_status=400) from error
+                raise _provider_failure(error) from error
             raise _rejected(400, error.error, _NO_SIGN_IN_VALUES) from error
         except PROVIDER_ERRORS as error:
-            raise _provider_failure(error, authlib_status=400) from error
+            raise _provider_failure(error) from error
         if token.get("userinfo") is None:
             raise _rejected(400, "missing_id_token", "The provider did not return an ID token.")
         try:
             claims = await _with_userinfo_claims(provider, token)
         except PROVIDER_ERRORS as error:
-            raise _provider_failure(error, authlib_status=400) from error
+            raise _provider_failure(error) from error
         try:
             user = User.from_claims(claims)
         except ValidationError as error:
@@ -195,16 +195,17 @@ def _wrong_claims(error: ValidationError) -> str:
     return f"Claims with the wrong type or an empty value: {', '.join(names)}."
 
 
-def _provider_failure(error: Exception, *, authlib_status: int) -> HTTPException:
+def _provider_failure(error: Exception) -> HTTPException:
     """Return the HTTP error for a failed call to the provider.
 
     Args:
         error: One of `PROVIDER_ERRORS`.
-        authlib_status: The status for an error that Authlib reports.
     """
     if isinstance(error, AuthlibBaseError):
         code, description = error.error or "invalid_request", error.description or ""
-        return _rejected(authlib_status, code, description, cause=error)
+        # Wrong metadata is not the fault of the user, so the status is not 400.
+        status = 502 if isinstance(error, METADATA_ERRORS) else 400
+        return _rejected(status, code, description, cause=error)
     if isinstance(error, httpx2.HTTPError):
         description = "A request to the provider failed."
         return _rejected(502, "provider_unavailable", description, cause=error)
