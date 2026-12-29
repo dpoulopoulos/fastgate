@@ -119,8 +119,9 @@ async def test_cookie_of_another_subdomain_does_not_replace_the_session(
 # Two bytes that are white space for Python, and not for a browser.
 @pytest.mark.parametrize("space", [b"\xa0", b"\x85"], ids=["0xA0", "0x85"])
 @pytest.mark.parametrize("idle_timeout", [None, 900], ids=["no idle timeout", "idle timeout"])
+@pytest.mark.parametrize("place", ["before the name", "after the name"])
 async def test_disguised_cookie_does_not_replace_the_session(
-    provider: Provider, idp: FakeIdP, idle_timeout: int | None, space: bytes
+    provider: Provider, idp: FakeIdP, idle_timeout: int | None, space: bytes, place: str
 ) -> None:
     """A different subdomain can set a name that only looks like `__Host-` to Starlette."""
     app = make_app(provider, idle_timeout=idle_timeout)
@@ -133,7 +134,10 @@ async def test_disguised_cookie_does_not_replace_the_session(
             return [f"{name}={value}".encode() for name, value in client.cookies.items()]
 
     user = await cookies_of("user-1")
-    attacker = [space + cookie for cookie in await cookies_of("attacker")]
+    attacker = [
+        space + cookie if place == "before the name" else cookie.replace(b"=", space + b"=", 1)
+        for cookie in await cookies_of("attacker")
+    ]
     assert len(user) == len(attacker) == (1 if idle_timeout is None else 2)
 
     async with open_browser(app) as client:
