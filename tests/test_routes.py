@@ -17,6 +17,7 @@ from conftest import (
     OTHER_KEY,
     ROTATED_KEY,
     SECRET_KEY,
+    SIGNING_KEY,
     Clock,
     FakeIdP,
     SignIn,
@@ -24,7 +25,8 @@ from conftest import (
     open_browser,
 )
 from fastapi import FastAPI
-from joserfc.jwk import ECKey, OKPKey
+from joserfc import jwt
+from joserfc.jwk import ECKey, OKPKey, RSAKey
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
@@ -1385,6 +1387,56 @@ async def test_callback_rejects_userinfo_of_another_user(
     response = await browser.get(await sign_in())
     assert response.status_code == 400
     assert error_of(response) == "invalid_userinfo"
+    assert (await browser.get("/me")).status_code == 401
+
+
+def signed_userinfo(idp: FakeIdP, key: RSAKey, **changes: object) -> httpx2.Response:
+    """Return a UserInfo response that is a signed token, and not plain JSON."""
+    claims = {
+        "iss": idp.issuer,
+        "sub": "user-1",
+        "aud": "my-client",
+        "email": "ada@example.com",
+        "email_verified": True,
+        **changes,
+    }
+    content = jwt.encode({"alg": "RS256", "kid": key.kid}, claims, key)
+    return httpx2.Response(200, content=content, headers={"content-type": "application/jwt"})
+
+
+async def test_callback_reads_a_signed_userinfo_response(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """Some providers sign the UserInfo response. The claims are the same."""
+    idp.claims["email"] = None
+    idp.responses[idp.userinfo_url] = signed_userinfo(idp, SIGNING_KEY)
+    assert (await browser.get(await sign_in())).status_code == 303
+    assert (await browser.get("/me")).json() == {**ADA, "email_verified": True}
+
+
+@pytest.mark.parametrize(
+    ("key", "changes", "error"),
+    [
+        (OTHER_KEY, {}, "bad_signature"),
+        (SIGNING_KEY, {"iss": "https://evil.example.com"}, "invalid_claim"),
+        (SIGNING_KEY, {"aud": "another-client"}, "invalid_claim"),
+    ],
+    ids=["another key", "another issuer", "another client"],
+)
+async def test_callback_rejects_a_signed_userinfo_response_that_is_not_valid(
+    key: RSAKey,
+    changes: dict[str, object],
+    error: str,
+    idp: FakeIdP,
+    browser: httpx2.AsyncClient,
+    sign_in: SignIn,
+) -> None:
+    """A signed response counts only from the provider, and only for this client."""
+    idp.claims["email"] = None
+    idp.responses[idp.userinfo_url] = signed_userinfo(idp, key, **changes)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == error
     assert (await browser.get("/me")).status_code == 401
 
 
