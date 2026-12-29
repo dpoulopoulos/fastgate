@@ -494,6 +494,20 @@ async def test_callback_with_a_wrong_code_is_rejected(
     assert error_of(response) == "invalid_grant"
 
 
+async def test_callback_refuses_old_sign_in_values_that_the_client_kept(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn, clock: Clock
+) -> None:
+    """A client that ignores `Max-Age` cannot finish a sign-in after ten minutes."""
+    url = await sign_in()
+    # The clock also moves the time of the browser, which then deletes the cookie.
+    cookies = "; ".join(f"{name}={value}" for name, value in browser.cookies.items())
+    clock.advance(601)
+    response = await browser.get(url, headers={"cookie": cookies})
+    assert response.status_code == 400
+    assert error_of(response) == "mismatching_state"
+    assert idp.token_requests == []
+
+
 @pytest.mark.parametrize(
     ("body", "error", "description"),
     [
@@ -602,6 +616,25 @@ async def test_callback_with_a_bad_claim_is_rejected(
     assert error_of(response) == error
 
 
+async def test_sign_in_works_when_the_clock_of_the_provider_is_ahead(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The clocks of two servers are never equal, so a small difference is permitted."""
+    idp.claims["iat"] = int(time.time()) + 60
+    response = await browser.get(await sign_in())
+    assert response.status_code == 303
+
+
+async def test_callback_with_an_algorithm_that_the_provider_does_not_list_is_rejected(
+    idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The signature is correct, but the provider says that it does not use RS256."""
+    idp.metadata["id_token_signing_alg_values_supported"] = ["ES256"]
+    response = await browser.get(await sign_in())
+    assert response.status_code == 400
+    assert error_of(response) == "unsupported_algorithm"
+
+
 async def test_callback_with_a_token_for_another_authorized_party_is_rejected(
     idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
@@ -619,6 +652,18 @@ async def test_sign_in_with_special_characters_in_the_client_secret(
     """The client secret reaches the token endpoint without a change."""
     idp.client_secret = secret
     config = make_config(client_secret=secret)
+    provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
+    async with open_browser(make_app(provider)) as client:
+        response = await client.get("/auth/login")
+        callback = await client.get(idp.authorize(response.headers["location"]))
+    assert callback.status_code == 303
+
+
+async def test_sign_in_with_a_url_as_the_client_id(
+    idp: FakeIdP, make_config: Callable[..., ProviderConfig]
+) -> None:
+    """A colon in the client ID does not split it in the `Authorization` header."""
+    config = make_config(client_id="https://app.example.com")
     provider = Provider(config, transport=httpx2.MockTransport(idp.handle))
     async with open_browser(make_app(provider)) as client:
         response = await client.get("/auth/login")
