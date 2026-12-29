@@ -3,7 +3,7 @@
 import logging
 import re
 import time
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI
 from itsdangerous import BadSignature, URLSafeSerializer
@@ -270,7 +270,6 @@ class _SessionMiddleware(SessionMiddleware):
         secret_key: str,
         cookie_name: str,
         max_age: int,
-        same_site: Literal["lax", "strict", "none"],
         https_only: bool,
         idle_timeout: int | None,
     ) -> None:
@@ -294,7 +293,7 @@ class _SessionMiddleware(SessionMiddleware):
             secret_key=secret_key,
             session_cookie=_cookie_name(f"{cookie_name}_session", https_only),
             max_age=max_age,
-            same_site=same_site,
+            same_site="lax",
             https_only=https_only,
         )
 
@@ -433,7 +432,6 @@ def add_session_middleware(
         cookie_name=cookie_name,
         max_age=max_age,
         idle_timeout=idle_timeout,
-        same_site="lax",
         https_only=https_only,
     )
 
