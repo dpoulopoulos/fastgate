@@ -844,6 +844,22 @@ async def test_callback_with_an_oauth_error_and_an_error_status_reports_that_err
     assert [record.levelname for record in caplog.records] == ["WARNING"]
 
 
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_callback_does_not_follow_a_redirect_of_the_token_endpoint(
+    status: int, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The code, the PKCE verifier, and the client secret do not go to another URL.
+
+    A 307 or 308 sends the body of the request again, here with no encryption.
+    """
+    idp.metadata["token_endpoint_auth_methods_supported"] = ["client_secret_post"]
+    location = {"location": "http://other.example.com/token"}
+    idp.responses[idp.token_url] = httpx2.Response(status, headers=location)
+    response = await browser.get(await sign_in())
+    assert response.status_code == 502
+    assert idp.calls == [idp.discovery_url, idp.token_url]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
