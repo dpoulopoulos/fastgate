@@ -143,6 +143,8 @@ def test_urls_must_be_absolute(field: str, value: str, make_config: MakeConfig) 
         ("issuer", "https://idp.example.com:$PORT"),
         ("redirect_uri", "https://app.example.com:${PORT}/auth/callback"),
         ("redirect_uri", "https://${HOST}/auth/callback"),
+        ("issuer", "https://idp.$DOMAIN/realms/main"),
+        ("redirect_uri", "https://app.%DOMAIN%/auth/callback"),
         # A port that is not a number from 1 to 65535.
         ("issuer", "https://127.0.0.1:99999"),
         ("issuer", "https://idp.example.com:0"),
