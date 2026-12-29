@@ -243,6 +243,8 @@ async def test_refresh_does_not_replace_correct_metadata_with_wrong_metadata(
     """A document that fastgate refuses at the refresh does not remove the good one."""
     correct = await provider.metadata()
     clock.advance(DAY)
+    # The document also lists another auth method, which must not stay either.
+    idp.metadata["token_endpoint_auth_methods_supported"] = ["client_secret_post"]
     idp.metadata[field] = wrong_value
     assert await provider.metadata() == correct
     assert provider.client.client_kwargs["token_endpoint_auth_method"] == "client_secret_basic"
