@@ -239,16 +239,23 @@ same `secret_key`.
 fastgate keeps the values of each sign-in in progress (the `state`, the `nonce`, and the PKCE
 verifier) in a signed cookie of its own. Some things to know about these cookies:
 
-- The sign-in route does not save the session. Thus its answer, also a late one, cannot undo a
-  sign-out or bring the session of an earlier user back.
+- With `add_session_middleware`, the sign-in route does not save the session. Thus its answer, also a
+  late one, cannot undo a sign-out or bring the session of an earlier user back.
 - A user can start sign-ins in more than one tab, also at the same moment, and finish each of them.
 - Each cookie lives for 10 minutes. The callback deletes the cookie of its sign-in, and a sign-out
   deletes all of them.
 - A new sign-in keeps only the newest four of the others. Sign-ins that start at the same moment do
   not see each other, so a browser can have more than five for a short time.
-- An application that uses the `SessionMiddleware` of Starlette in place of `add_session_middleware`
-  does not have these cookies. There the values are in the session, and sign-ins that run at the same
-  moment can cancel each other.
+- An application that adds the `SessionMiddleware` of Starlette with `app.add_middleware`, in place of
+  `add_session_middleware`, also has these cookies, with the same protection from a late answer. They
+  have the secret key and the attributes of its session cookie. Their names start with the name of
+  that cookie, for example `session_sign_in_`.
+- fastgate must find that `SessionMiddleware` in the application that has the fastgate routes. It does
+  not find one that is around the application, for example `SessionMiddleware(app, ...)`, one of a
+  mount or of an outer application, one inside a middleware that does not keep the application that
+  it wraps in `app`, or a session middleware of a different package. There the values are in the
+  session. A late answer of the sign-in route can then undo a sign-out, and sign-ins that run at the
+  same moment can cancel each other. Use `add_session_middleware` to prevent this.
 - Earlier versions of fastgate kept these values in the session cookie. A user who is at the provider
   while you update must start the sign-in again.
 
@@ -334,8 +341,9 @@ Some things to know about the shared session:
 
 - Do not add a `SessionMiddleware` of your own. `add_session_middleware` raises a `RuntimeError` if
   the application already has one.
-- fastgate keeps the user in the key `_fastgate_user`. With the `SessionMiddleware` of Starlette, it
-  also keeps the sign-in values in keys that start with `_state_oidc_`. Do not use these keys.
+- fastgate keeps the user in the key `_fastgate_user`. With a session middleware that it
+  [cannot find](#sign-ins-in-progress), it also keeps the sign-in values in keys that start with
+  `_state_oidc_`. Do not use these keys.
 - Sign-in and sign-out remove all your values from the session. Thus a value of a visitor does not
   pass to the user who signs in, and no value stays after sign-out.
 - The end of the session of a user also removes all your values. The session ends after `max_age`,
@@ -360,10 +368,10 @@ Some things to know about the shared session:
   make it too large alone. That visitor cannot sign in: the callback route sends them to the next
   page as usual, but they are not signed in. Sign-in removes your values first, so the values from
   before it do not count.
-- With the `SessionMiddleware` of Starlette, the sign-in values are in the session cookie too. A
-  visitor whose values nearly fill the cookie, for example with a large cart, then cannot sign in:
-  the callback route answers with `mismatching_state`. fastgate writes no warning about the size
-  there.
+- With a session middleware that fastgate [cannot find](#sign-ins-in-progress), the sign-in values
+  are in the session cookie too. A visitor whose values nearly fill the cookie, for example with a
+  large cart, then cannot sign in: the callback route answers with `mismatching_state`. fastgate
+  writes no warning about the size there.
 
 A mounted sub-application can have its own `SessionMiddleware`, for example an admin panel, and a
 request to it keeps the user signed in. Its cookie needs a name that fastgate does not use. The
