@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI
-from itsdangerous import BadSignature, URLSafeSerializer
+from itsdangerous import BadSignature, SignatureExpired, TimestampSigner, URLSafeSerializer
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
@@ -40,9 +40,35 @@ _HOST_PREFIX = "__Host-"
 # gets a signed cookie from the sign-in route, and can test guesses of a
 # short key against it offline.
 _MIN_SECRET_KEY_LENGTH = 32
+# How far the clock of the server that signed a session cookie can be ahead of
+# the clock here, in seconds. Authlib permits the same time for an ID token.
+_CLOCK_LEEWAY = 120
 # The keys of the ASGI scope that hold the session of one application, and the
 # facts about it. A mounted application writes its own values to them.
 _SCOPE_KEYS = ("session", FACTS_SCOPE_KEY)
+
+
+class _SessionSigner(TimestampSigner):
+    """The signer of the session cookie. It accepts a clock that is a little ahead.
+
+    itsdangerous refuses a signature from the future, also if it is from the next
+    second. But the clocks of two servers are never equal. Without this, the user
+    can get a 401 directly after the sign-in, from a server that is behind.
+    """
+
+    def unsign(
+        self,
+        signed_value: str | bytes,
+        max_age: int | None = None,
+        return_timestamp: bool = False,
+    ) -> Any:
+        """Return the value of the cookie, if it is not too old and not from the far future."""
+        value, signed_at = super().unsign(signed_value, return_timestamp=True)
+        if max_age is not None:
+            age = self.get_timestamp() - int(signed_at.timestamp())
+            if not -_CLOCK_LEEWAY <= age <= max_age:
+                raise SignatureExpired(f"Signature age {age} seconds", value, signed_at)
+        return (value, signed_at) if return_timestamp else value
 
 
 class _SignedCookies:
@@ -297,6 +323,8 @@ class _SessionMiddleware(SessionMiddleware):
             same_site="lax",
             https_only=https_only,
         )
+        # Starlette signs with `str(secret_key)`, so the old cookies stay valid.
+        self.signer = _SessionSigner(str(secret_key))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Handle the session, and keep the values of an outer application.
