@@ -1,5 +1,6 @@
 """Discovery of one OIDC provider, on top of Authlib."""
 
+import contextlib
 import copy
 import hashlib
 import logging
@@ -114,6 +115,11 @@ class _SharedRequest:
         """Create the object. No request is on its way."""
         self._outcome: _Outcome | None = None
 
+    @property
+    def on_its_way(self) -> bool:
+        """Tell if a request has no answer yet."""
+        return self._outcome is not None
+
     async def run(self, send: Callable[[], Awaitable[Any]]) -> Any:
         """Return the result of the request on its way, or of a new one.
 
@@ -165,17 +171,16 @@ class _OIDCApp(StarletteOAuth2App):
     _next_refresh = 0.0
     # The time of the last request for the signing keys.
     _keys_requested_at = 0.0
-    # The last JWK set that passed the checks of `fetch_jwk_set`.
+    # The last JWK set that passed the checks of `_keep_keys`.
     _checked_jwk_set: object = None
-    # Set while a request for the signing keys has no answer yet. The event is
-    # set when the request ends.
-    _keys_request: anyio.Event | None = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Create the client. This does no network request."""
         super().__init__(*args, **kwargs)
         # The first load of the metadata.
         self._first_load = _SharedRequest()
+        # Each request for the signing keys.
+        self._keys_request = _SharedRequest()
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -196,7 +201,8 @@ class _OIDCApp(StarletteOAuth2App):
         Authlib fetches the keys again only for an unknown key ID.
 
         If a request for the keys is on its way, this waits for its answer,
-        and does not send one more. The new keys come from the provider, so a
+        and does not send one more. If that request fails, this checks the
+        token with the old keys again. The new keys come from the provider, so a
         token that another person signed stays wrong.
 
         Raises:
@@ -207,8 +213,9 @@ class _OIDCApp(StarletteOAuth2App):
         except OAuthError as error:
             if error.error not in _OLD_KEYS_ERRORS:
                 raise
-            if self._keys_request is not None:
-                await self._keys_request.wait()
+            if self._keys_request.on_its_way:
+                with contextlib.suppress(*PROVIDER_ERRORS):
+                    await self.fetch_jwk_set(force=True)
             else:
                 too_soon = time.time() - self._keys_requested_at < _KEYS_RETRY_INTERVAL
                 # For an unknown key ID, Authlib already did what it can.
@@ -296,40 +303,60 @@ class _OIDCApp(StarletteOAuth2App):
     async def fetch_jwk_set(self, force: bool = False) -> Any:
         """Return the signing keys that fastgate can read. Fetch them first, if needed.
 
-        The checks run one time for each new set, so the warning about a key
-        does not come again at each sign-in.
-
-        While the request is on its way, `parse_id_token` can wait for it.
-        This method itself does not wait: it can call itself, when it starts
-        the refresh of the metadata.
+        All the callers that need new keys at the same moment share one request.
 
         Raises:
             ValueError: If the answer is not a JSON object with a `keys` list,
                 or fastgate can read none of the keys.
         """
-        previous = self.server_metadata.get("jwks")
-        request = None
-        if force or not previous:
-            self._keys_requested_at = time.time()
-            if self._keys_request is None:
-                self._keys_request = request = anyio.Event()
-        try:
-            jwk_set: object = await super().fetch_jwk_set(force)
-        finally:
-            if request is not None:
-                self._keys_request = None
-                request.set()
-        if jwk_set is self._checked_jwk_set:
-            return jwk_set
+        # This can start the refresh of the metadata, which calls this method
+        # again. Thus it must come before the shared request.
+        jwk_set = (await self.load_server_metadata()).get("jwks")
+        if jwk_set and not force:
+            if jwk_set is self._checked_jwk_set:
+                return jwk_set
+            # The keys come from a `jwks` field of the discovery document. If
+            # they are not usable, the last keys that passed the checks stay.
+            # Without such keys, the next call sends a request.
+            if self._checked_jwk_set is None:
+                del self.server_metadata["jwks"]
+            else:
+                self.server_metadata["jwks"] = self._checked_jwk_set
+            return self._keep_keys(jwk_set)
+        return await self._keys_request.run(self._request_keys)
+
+    async def _request_keys(self) -> dict[str, Any]:
+        """Send the request for the signing keys, and keep the ones that fastgate can read.
+
+        The method of Authlib loads the metadata first. That can start the
+        refresh, which waits for the shared request, and thus for itself. So
+        this sends the request without that method.
+
+        Raises:
+            ValueError: See `fetch_jwk_set`.
+        """
+        self._keys_requested_at = time.time()
+        async with self._get_session() as client:
+            response = await client.request(
+                "GET", self.server_metadata["jwks_uri"], withhold_token=True
+            )
+            response.raise_for_status()
+            jwk_set = response.json()
+        return self._keep_keys(jwk_set)
+
+    def _keep_keys(self, jwk_set: object) -> dict[str, Any]:
+        """Check a JWK set, and keep the keys that fastgate can read.
+
+        The checks run one time for each new set, so the warning about a key
+        does not come again at each sign-in. After a wrong set, the keys from
+        before stay.
+
+        Raises:
+            ValueError: See `fetch_jwk_set`.
+        """
         keys = jwk_set.get("keys") if isinstance(jwk_set, dict) else None
         usable = _readable_keys(keys) if isinstance(keys, list) else []
         if not isinstance(jwk_set, dict) or not usable:
-            # Authlib put the answer in its cache. Put the keys from before
-            # back. Without them, the next call fetches again.
-            if previous is None:
-                self.server_metadata.pop("jwks", None)
-            else:
-                self.server_metadata["jwks"] = previous
             raise ValueError("The JWK set of the provider has no usable keys.")
         checked = {**jwk_set, "keys": usable}
         self.server_metadata["jwks"] = self._checked_jwk_set = checked
@@ -497,7 +524,8 @@ class Provider:
     """One OIDC provider: its metadata, its signing keys, and its Authlib client.
 
     Authlib fetches the discovery document and the signing keys on first use.
-    It checks that the issuer matches, and it caches both.
+    It checks that the issuer matches, and it caches both. Callers that need
+    one of the two at the same moment share one request.
 
     The cache is good for 24 hours. After that, fastgate fetches the two
     again at the next sign-in. If that fails, fastgate continues with the old

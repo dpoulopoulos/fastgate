@@ -6,7 +6,7 @@ from typing import Any
 import anyio
 import httpx2
 import pytest
-from conftest import FakeIdP
+from conftest import OTHER_KEY, ROTATED_KEY, Clock, FakeIdP
 
 from fastgate import Provider
 
@@ -140,3 +140,108 @@ async def test_cancelled_caller_does_not_stop_the_first_load_of_the_others(
     )
     assert results == [idp.metadata] * 2
     assert idp.calls == [idp.discovery_url] * 2
+
+
+@pytest.mark.parametrize("warm", [True, False], ids=["metadata is there", "empty cache"])
+async def test_first_calls_share_one_keys_request(
+    warm: bool, idp: FakeIdP, provider: Provider
+) -> None:
+    """The callers that find no signing keys wait for the request of the first one."""
+    if warm:
+        await provider.metadata()
+    assert await call_at_the_same_moment(provider.signing_keys) == [idp.jwks] * COUNT
+    assert idp.calls == [idp.discovery_url, idp.jwks_url]
+
+
+async def test_forced_calls_share_one_keys_request(idp: FakeIdP, provider: Provider) -> None:
+    """Callers that need new keys at the same moment also send only one request."""
+    await provider.signing_keys()
+    idp.use_key(ROTATED_KEY)
+    results = await call_at_the_same_moment(lambda: provider.client.fetch_jwk_set(force=True))
+    assert results == [idp.jwks] * COUNT
+    assert idp.calls.count(idp.jwks_url) == 2
+
+
+async def test_forced_calls_after_one_day_do_not_wait_for_themselves(
+    idp: FakeIdP, provider: Provider, clock: Clock
+) -> None:
+    """A forced call can start the refresh, and the refresh also needs the keys."""
+    await provider.signing_keys()
+    clock.advance(24 * 60 * 60)
+    idp.use_key(ROTATED_KEY)
+    results = await call_at_the_same_moment(lambda: provider.client.fetch_jwk_set(force=True))
+    assert results == [idp.jwks] * COUNT
+    assert idp.calls.count(idp.discovery_url) == 2
+
+
+async def test_failed_keys_request_reaches_each_caller_and_does_not_stay(
+    idp: FakeIdP, provider: Provider
+) -> None:
+    """Each caller gets the error, and the next call sends a new request."""
+    idp.responses[idp.jwks_url] = httpx2.Response(503)
+    errors = await call_at_the_same_moment(provider.signing_keys)
+    assert [type(error) for error in errors] == [httpx2.HTTPStatusError] * COUNT
+    assert idp.calls.count(idp.jwks_url) == 1
+    del idp.responses[idp.jwks_url]
+    assert await provider.signing_keys() == idp.jwks
+
+
+async def test_cancelled_caller_does_not_stop_the_keys_request_of_the_others(
+    idp: FakeIdP, provider: Provider, slow_provider: SlowProvider
+) -> None:
+    """One of the callers that wait sends the request again, for all of them."""
+    await provider.metadata()
+    results = await results_after_the_first_caller_stops(
+        provider.signing_keys, slow_provider, idp.jwks_url, provider.client._keys_request
+    )
+    assert results == [idp.jwks] * 2
+    assert idp.calls.count(idp.jwks_url) == 2
+
+
+async def test_cancelled_keys_request_does_not_refuse_a_sign_in_that_waits(
+    idp: FakeIdP,
+    provider: Provider,
+    slow_provider: SlowProvider,
+    make_browser: Callable[[], httpx2.AsyncClient],
+) -> None:
+    """A sign-in with a new key gets the new keys, also if the caller it waits for stops."""
+    await provider.signing_keys()
+    idp.use_key(OTHER_KEY)
+    slow_provider.hold = idp.jwks_url
+    first = anyio.CancelScope()
+    statuses: list[int] = []
+
+    async def fetch_keys() -> None:
+        with first:
+            await provider.client.fetch_jwk_set(force=True)
+
+    async def finish(browser: httpx2.AsyncClient, url: str) -> None:
+        statuses.append((await browser.get(url)).status_code)
+
+    async with make_browser() as browser:
+        url = idp.authorize((await browser.get("/auth/login")).headers["location"])
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(fetch_keys)
+                await until(lambda: slow_provider.holds)
+                task_group.start_soon(finish, browser, url)
+                await until(lambda: callers_that_wait(provider.client._keys_request) == 1)
+                first.cancel()
+    assert statuses == [303]
+    assert idp.calls.count(idp.jwks_url) == 3
+
+
+async def test_first_sign_ins_send_one_request_of_each_type(
+    idp: FakeIdP, make_browser: Callable[[], httpx2.AsyncClient]
+) -> None:
+    """Users who sign in when the process starts share the two requests."""
+
+    async def sign_in() -> int:
+        async with make_browser() as browser:
+            await browser.get("/auth/login", follow_redirects=True)
+            return (await browser.get("/me")).status_code
+
+    assert await call_at_the_same_moment(sign_in) == [200] * COUNT
+    assert idp.calls.count(idp.discovery_url) == 1
+    assert idp.calls.count(idp.jwks_url) == 1
+    assert idp.calls.count(idp.token_url) == COUNT
