@@ -9,7 +9,7 @@ from conftest import SECRET_KEY, FakeIdP, SignIn, add_me_route, make_app, open_b
 from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
 
-from fastgate import Provider, ProviderConfig, create_router
+from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
 pytestmark = pytest.mark.anyio
 
@@ -339,3 +339,21 @@ async def test_mounted_session_of_starlette_does_not_use_the_cookies_of_the_oute
         await c.post("/panel/auth/logout")
         assert (await c.get(outer)).status_code == 303
         assert (await c.get("/me")).status_code == 200
+
+
+async def test_sign_in_cookie_of_an_old_secret_key_does_not_hide_the_new_ones(
+    provider: Provider, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """After a change of the secret key, a browser with an old cookie can still sign in."""
+    old = FastAPI()
+    add_session_middleware(old, secret_key=f"old-{SECRET_KEY}")
+    old.include_router(create_router(provider), prefix="/auth")
+    async with open_browser(old) as before_the_change:
+        before_the_change.cookies.jar = browser.cookies.jar
+        await before_the_change.get("/auth/login")
+    (old_name,) = browser.cookies
+    callback = await browser.get(await sign_in())
+    # The case needs the old cookie first, as a browser sends it.
+    assert callback.request.headers["cookie"].startswith(f"{old_name}=")
+    assert callback.status_code == 303
+    assert (await browser.get("/me")).status_code == 200
