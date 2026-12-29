@@ -37,9 +37,14 @@ I warmly welcome your feedback and look forward to hearing from you!
    :caption: Contents:
 
    quickstart
-   google
    configuration
    usage
    example
    security
    development
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Providers
+
+   google
