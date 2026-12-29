@@ -1418,3 +1418,18 @@ async def test_logout_does_not_accept_get(browser: httpx2.AsyncClient, sign_in: 
     await browser.get(await sign_in())
     assert (await browser.get("/auth/logout")).status_code == 405
     assert (await browser.get("/me")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [["key-1"], {"error": "server_error"}, {"keys": None}],
+    ids=["not an object", "no keys field", "null keys"],
+)
+async def test_wrong_keys_answer_does_not_stay_in_the_cache(
+    answer: object, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """After one wrong answer, the next sign-in fetches the keys again."""
+    idp.responses[idp.jwks_url] = httpx2.Response(200, json=answer)
+    assert (await browser.get(await sign_in())).status_code == 502
+    del idp.responses[idp.jwks_url]
+    assert (await browser.get(await sign_in())).status_code == 303
