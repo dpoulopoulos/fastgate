@@ -25,6 +25,9 @@ SESSION_LIFETIME = 8 * 60 * 60
 # Where the session middleware of fastgate puts its `SessionFacts`, in the ASGI
 # scope of each request. Read them with `_facts`.
 FACTS_SCOPE_KEY = "fastgate.facts"
+# Where the fastgate routes put the sign-ins in progress, in the ASGI scope, if
+# the session middleware is the one of Starlette. Read them with `_sign_ins`.
+SIGN_INS_SCOPE_KEY = "fastgate.sign_ins"
 # Where `_configured_clients` keeps its result for one request, in the ASGI
 # scope: the application that it searched, and the clients that it found.
 _CLIENTS_SCOPE_KEY = "fastgate.clients"
@@ -99,9 +102,8 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
     """Sign the user in. This removes the old session values first.
 
     The values of the other sign-ins in progress stay, so that a sign-in in
-    another tab can still finish. This is also true when the application keeps
-    them in the session. Authlib checks each of them, and refuses one that is
-    too old.
+    another tab can still finish. This is also true when they are in the
+    session. Authlib checks each of them, and refuses one that is too old.
 
     The cookie is signed but not encrypted. Thus it holds only the fields of
     `User`, the expiry time, the client ID, and the ID of the session, and no
@@ -122,7 +124,12 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
     cannot put an old session back. The ID is new at each sign-in, so the
     time of one session does not count for another one.
     """
-    _remove_values(request.session)
+    if _sign_ins(request.scope) is None:
+        _remove_values(request.session)
+    else:
+        # The sign-ins are not in the session. An earlier version of fastgate
+        # can have left some there, and nothing else removes them.
+        request.session.clear()
     now = int(time.time())
     saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
     if client_id is not None:
@@ -138,13 +145,13 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
 def sign_in_request(request: Request) -> Request:
     """Return the request to give to Authlib, which keeps the sign-in values in its session.
 
-    With the session middleware of fastgate, the session of the returned
+    If the sign-ins have cookies of their own, the session of the returned
     request is the dictionary of the sign-ins in progress. Authlib then does
     not change the session of the user. Thus the answer of the sign-in route
     does not send the session cookie, and cannot put an old session back.
 
-    An application with a different session middleware has no cookies for the
-    sign-ins. There Authlib keeps the values in the session.
+    With a session middleware that fastgate cannot find, there are no cookies
+    for the sign-ins. There Authlib keeps the values in the session.
     """
     sign_ins = _sign_ins(request.scope)
     if sign_ins is None:
@@ -166,16 +173,35 @@ def has_wrong_sign_in_key(request: Request) -> bool:
 
 
 def _sign_ins(scope: Scope) -> dict[str, Any] | None:
-    """Return the sign-ins in progress, or `None` if the application keeps them in the session."""
+    """Return the sign-ins in progress, or `None` if they are in the session."""
     facts = _facts(scope)
-    return None if facts is None else facts.sign_ins
+    sign_ins = scope.get(SIGN_INS_SCOPE_KEY) if facts is None else facts.sign_ins
+    return sign_ins if isinstance(sign_ins, dict) else None
+
+
+def has_sign_ins(scope: Scope) -> bool:
+    """Tell if the sign-ins in progress have cookies of their own for this request."""
+    return _sign_ins(scope) is not None
+
+
+def starlette_session(scope: Scope) -> SessionMiddleware | None:
+    """Return the `SessionMiddleware` of the application, or `None` if fastgate cannot find it.
+
+    The search finds one that the application added with `add_middleware`, if
+    each middleware around it keeps the application that it wraps in `app`. It
+    does not find one around the application, or a subclass with no signer. The
+    innermost one counts, because its session is the one that the route gets.
+    """
+    layers = _layers(getattr(scope.get("app"), "middleware_stack", None))
+    found = [layer for layer in layers if isinstance(layer, SessionMiddleware)]
+    return found[-1] if found and hasattr(found[-1], "signer") else None
 
 
 def _remove_values(session: dict[str, object]) -> None:
     """Remove the user and the values of the application.
 
     Keep the sign-ins in progress. They are in the session only with a session
-    middleware that is not the one of fastgate.
+    middleware that fastgate cannot find.
     """
     for key in list(session):
         if not key.startswith(_SIGN_IN_PREFIX):

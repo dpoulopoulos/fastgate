@@ -15,10 +15,11 @@ from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit
 
 import httpx2
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from itsdangerous import URLSafeSerializer
 from joserfc import jwt
 from joserfc.jwk import ECKey, OKPKey, RSAKey
+from starlette.types import ASGIApp
 
 from fastgate import (
     Provider,
@@ -331,7 +332,7 @@ def provider(idp: FakeIdP, make_config: Callable[..., ProviderConfig]) -> Provid
     return Provider(make_config(), transport=httpx2.MockTransport(idp.handle))
 
 
-def add_me_route(app: FastAPI) -> None:
+def add_me_route(app: FastAPI | APIRouter) -> None:
     """Add the protected route `/me`, which answers with the user."""
 
     @app.get("/me")
@@ -361,7 +362,7 @@ def make_app(provider: Provider, **session_options: Any) -> FastAPI:
     return app
 
 
-def open_browser(app: FastAPI, **options: Any) -> httpx2.AsyncClient:
+def open_browser(app: ASGIApp, **options: Any) -> httpx2.AsyncClient:
     """Return an HTTP client for an application, with its own cookies.
 
     Args:

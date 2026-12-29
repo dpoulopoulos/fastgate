@@ -15,11 +15,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from fastgate._session import (
     FACTS_SCOPE_KEY,
     SESSION_LIFETIME,
+    SIGN_INS_SCOPE_KEY,
     SessionFacts,
     adds_session,
     end_invalid_session,
+    has_sign_ins,
     live_session_id,
     session_id,
+    starlette_session,
 )
 from fastgate.provider import _SIGN_IN_STATE_LIFETIME
 
@@ -481,6 +484,41 @@ def add_session_middleware(
         idle_timeout=idle_timeout,
         https_only=https_only,
     )
+
+
+async def call_with_sign_ins(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
+    """Call a fastgate route, and keep the sign-ins in progress out of the session.
+
+    `_SessionKeeper` does this for an application with `add_session_middleware`.
+    This does it for one with the `SessionMiddleware` of Starlette. The cookies
+    of the sign-ins have the secret key and the attributes of its session
+    cookie, so the values have the same protection as in the session.
+
+    If fastgate cannot find the middleware, it has no key for the cookies. Then
+    the values stay in the session.
+    """
+    session = None if has_sign_ins(scope) else starlette_session(scope)
+    # If this finds the middleware of fastgate, a mount in the application has a
+    # session of its own, and fastgate cannot find the middleware of that one.
+    if session is None or isinstance(session, _SessionMiddleware):
+        await app(scope, receive, send)
+        return
+    cookies = _SignInCookies(
+        session.signer.secret_keys,
+        _SIGN_IN_STATE_LIFETIME,
+        session.session_cookie,
+        f"path={session.path}; {session.security_flags}",
+    )
+    before, _ = cookies.read(scope)
+    sign_ins = dict(before)
+    scope[SIGN_INS_SCOPE_KEY] = sign_ins
+
+    async def send_with_cookies(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            _add_cookies(message, cookies.headers(before, sign_ins))
+        await send(message)
+
+    await app(scope, receive, send_with_cookies)
 
 
 def _add_cookies(message: Message, cookies: list[str]) -> None:

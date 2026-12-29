@@ -2,12 +2,17 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
 
 import httpx2
 import pytest
 from conftest import SECRET_KEY, FakeIdP, SignIn, add_me_route, make_app, open_browser
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, Request
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.routing import Mount
+from starlette.types import ASGIApp
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
@@ -15,6 +20,7 @@ pytestmark = pytest.mark.anyio
 
 PREFIX = "__Host-fastgate_sign_in_"
 MakeConfig = Callable[..., ProviderConfig]
+NewApp = Callable[[], FastAPI]
 LateResponse = Callable[[], Awaitable[httpx2.Response]]
 StartRequest = Callable[[str, str], Awaitable[LateResponse]]
 
@@ -64,21 +70,26 @@ def idle_timeout(request: pytest.FixtureRequest) -> int | None:
 
 
 @pytest.fixture
-def app(new_provider: Callable[[], Provider], idle_timeout: int | None) -> FastAPI:
-    """Return the application, connected to the slow provider."""
-    return make_app(new_provider(), idle_timeout=idle_timeout)
+def new_app(new_provider: Callable[[], Provider], idle_timeout: int | None) -> NewApp:
+    """Return a function that makes the application, connected to the slow provider."""
+    return lambda: make_app(new_provider(), idle_timeout=idle_timeout)
+
+
+@pytest.fixture
+def app(new_app: NewApp) -> FastAPI:
+    """Return the application of the first process."""
+    return new_app()
 
 
 @pytest.fixture
 async def second_process(
-    new_provider: Callable[[], Provider], idle_timeout: int | None, browser: httpx2.AsyncClient
+    new_app: NewApp, browser: httpx2.AsyncClient
 ) -> AsyncIterator[httpx2.AsyncClient]:
     """Return a client for a second process of the application, in the same browser.
 
     The process has no metadata yet, so its first sign-in waits for the provider.
     """
-    app = make_app(new_provider(), idle_timeout=idle_timeout)
-    async with open_browser(app) as client:
+    async with open_browser(new_app()) as client:
         client.cookies.jar = browser.cookies.jar
         yield client
 
@@ -293,20 +304,197 @@ async def test_sign_in_cookie_with_a_wrong_value_is_ignored(
     assert (await browser.get(callback_url)).status_code == 400
 
 
-def add_starlette_session(app: FastAPI, provider: Provider) -> None:
+def add_starlette_session(app: FastAPI, provider: Provider, **options: Any) -> None:
     """Add the session middleware of Starlette, the fastgate routes, and `/me`."""
-    app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, https_only=True)
+    app.add_middleware(
+        SessionMiddleware, **{"secret_key": SECRET_KEY, "https_only": True, **options}
+    )
     app.include_router(create_router(provider), prefix="/auth")
     add_me_route(app)
 
 
-async def test_application_with_the_session_of_starlette_keeps_the_values_there(
-    idp: FakeIdP, provider: Provider
-) -> None:
-    """Without the middleware of fastgate, the sign-in values stay in the session."""
+class TestSessionOfStarlette:
+    """The application uses the `SessionMiddleware` of Starlette, and not the one of fastgate."""
+
+    PREFIX = "session_sign_in_"
+
+    @pytest.fixture
+    def new_app(self, new_provider: Callable[[], Provider]) -> NewApp:
+        """Return a function that makes the application, connected to the slow provider."""
+
+        def _new_app() -> FastAPI:
+            app = FastAPI()
+            add_starlette_session(app, new_provider())
+            # The application can add a middleware before and after the session.
+            app.add_middleware(GZipMiddleware)
+            return app
+
+        return _new_app
+
+    async def test_late_login_does_not_undo_a_sign_out(
+        self,
+        browser: httpx2.AsyncClient,
+        sign_in: SignIn,
+        start_slow_login: Callable[[], Awaitable[LateResponse]],
+    ) -> None:
+        """A user who signs out while the sign-in route waits stays signed out."""
+        await browser.get(await sign_in())
+        assert (await browser.get("/me")).status_code == 200
+        late_login = await start_slow_login()
+        await browser.post("/auth/logout")
+        assert (await browser.get("/me")).status_code == 401
+        assert (await late_login()).status_code == 302
+        assert (await browser.get("/me")).status_code == 401
+
+    async def test_late_login_does_not_bring_the_previous_user_back(
+        self,
+        idp: FakeIdP,
+        browser: httpx2.AsyncClient,
+        sign_in: SignIn,
+        start_slow_login: Callable[[], Awaitable[LateResponse]],
+    ) -> None:
+        """A different user who signs in while the sign-in route waits stays signed in."""
+        await browser.get(await sign_in())
+        late_login = await start_slow_login()
+        await browser.post("/auth/logout")
+        idp.claims.update(sub="user-2", name="Grace Hopper")
+        await browser.get(await sign_in())
+        response = await late_login()
+        assert (await browser.get("/me")).json()["id"] == "user-2"
+        # The late sign-in is also good, because its values are in its own cookie.
+        callback_url = idp.authorize(response.headers["location"])
+        assert (await browser.get(callback_url)).status_code == 303
+
+    async def test_logout_cancels_the_sign_ins_in_progress(
+        self, browser: httpx2.AsyncClient, sign_in: SignIn
+    ) -> None:
+        """After a sign-out, no callback URL from before it signs the user in."""
+        callback_urls = [await sign_in(), await sign_in()]
+        assert len([name for name in browser.cookies if name.startswith(self.PREFIX)]) == 2
+        await browser.post("/auth/logout")
+        assert not browser.cookies
+        for url in callback_urls:
+            assert (await browser.get(url)).status_code == 400
+
+    async def test_failed_callback_deletes_only_its_own_sign_in(
+        self, idp: FakeIdP, browser: httpx2.AsyncClient, sign_in: SignIn
+    ) -> None:
+        """The answer of a failed callback also deletes the cookie of its sign-in."""
+        failed, other = await sign_in(), await sign_in()
+        forged = await browser.get("/auth/callback?code=code-1&state=forged")
+        assert "CSRF" in forged.json()["detail"]["error_description"]
+        idp.claims["aud"] = "another-client"
+        assert (await browser.get(failed)).status_code == 400
+        assert len([name for name in browser.cookies if name.startswith(self.PREFIX)]) == 1
+        idp.claims.clear()
+        assert (await browser.get(other)).status_code == 303
+
+    @pytest.mark.parametrize("source", ["another sign-in", "session", "changed"])
+    async def test_cookie_with_a_wrong_value_is_ignored(
+        self, source: str, browser: httpx2.AsyncClient, sign_in: SignIn
+    ) -> None:
+        """A cookie counts only with its own signature, and only for its own `state`."""
+        await browser.get(await sign_in())
+        session = browser.cookies["session"]
+        await sign_in()
+        ((other_name, other_value),) = (
+            item for item in browser.cookies.items() if item[0].startswith(self.PREFIX)
+        )
+        callback_url = await sign_in()
+        (name,) = (n for n in browser.cookies if n.startswith(self.PREFIX) and n != other_name)
+        value = {
+            "another sign-in": other_value,
+            "session": session,
+            "changed": f"x{browser.cookies[name]}",
+        }[source]
+        browser.cookies.delete(name)
+        browser.cookies.set(name, value, domain="app.example.com")
+        assert (await browser.get(callback_url)).status_code == 400
+
+    @pytest.mark.parametrize(
+        ("options", "name", "attributes"),
+        [
+            ({"https_only": False}, "session", {"path=/", "httponly", "samesite=lax"}),
+            (
+                {"session_cookie": "__Host-shop", "same_site": "none"},
+                "__Host-shop",
+                {"path=/", "httponly", "samesite=none", "secure"},
+            ),
+            (
+                {"path": "/auth", "domain": "example.com"},
+                "session",
+                {"path=/auth", "httponly", "samesite=lax", "secure", "domain=example.com"},
+            ),
+        ],
+        ids=["plain HTTP", "host prefix", "path and domain"],
+    )
+    async def test_cookie_has_the_attributes_of_the_session_cookie(
+        self, options: dict[str, Any], name: str, attributes: set[str], provider: Provider
+    ) -> None:
+        """The values have the same protection as in the session, but for 10 minutes only."""
+        app = FastAPI()
+        add_starlette_session(app, provider, **options)
+        async with open_browser(app) as c:
+            saved = await c.get("/auth/login")
+            sent = saved.headers["set-cookie"].split("=")[0]
+            value = saved.cookies[sent]
+            deleted = await c.post("/auth/logout", headers={"cookie": f"{sent}={value}"})
+        assert sent.startswith(f"{name}_sign_in_")
+        assert saved.headers["vary"] == "Cookie"
+        for response, lifetime in (
+            (saved, "max-age=600"),
+            (deleted, "expires=thu, 01 jan 1970 00:00:00 gmt"),
+        ):
+            (header,) = (
+                h for h in response.headers.get_list("set-cookie") if h.startswith(f"{sent}=")
+            )
+            parts = {part.strip().lower() for part in header.split(";")[1:]}
+            assert parts == attributes | {lifetime}
+
+    async def test_sign_in_removes_the_values_that_an_earlier_version_left(
+        self, app: FastAPI, browser: httpx2.AsyncClient, sign_in: SignIn
+    ) -> None:
+        """Nothing else removes the sign-in values that are still in the session."""
+
+        @app.get("/keys")
+        async def keys(request: Request) -> list[str]:
+            return list(request.session)
+
+        @app.post("/old-login")
+        async def old_login(request: Request) -> None:
+            request.session["_state_oidc_name_state"] = {"data": {}, "exp": 0}
+
+        await browser.post("/old-login")
+        await browser.get(await sign_in())
+        assert (await browser.get("/keys")).json() == ["_fastgate_user"]
+
+
+def session_around_the_application(provider: Provider) -> ASGIApp:
+    """Return an application inside the session middleware of Starlette."""
     app = FastAPI()
-    add_starlette_session(app, provider)
-    async with open_browser(app) as c:
+    app.include_router(create_router(provider), prefix="/auth")
+    add_me_route(app)
+    return SessionMiddleware(app, secret_key=SECRET_KEY, https_only=True)
+
+
+def session_of_a_mount(provider: Provider) -> ASGIApp:
+    """Return an application with the session of fastgate, and a mount with another session."""
+    router = APIRouter()
+    router.include_router(create_router(provider), prefix="/auth")
+    add_me_route(router)
+    app = FastAPI()
+    add_session_middleware(app, secret_key=SECRET_KEY)
+    session = Middleware(SessionMiddleware, secret_key=SECRET_KEY, https_only=True)
+    app.router.routes.append(Mount("/", app=router, middleware=[session]))
+    return app
+
+
+@pytest.mark.parametrize("make", [session_around_the_application, session_of_a_mount])
+async def test_session_that_fastgate_cannot_find_keeps_the_sign_in_values(
+    make: Callable[[Provider], ASGIApp], idp: FakeIdP, provider: Provider
+) -> None:
+    """Without the key and the attributes of the session cookie, the values stay in the session."""
+    async with open_browser(make(provider)) as c:
         first = idp.authorize((await c.get("/auth/login")).headers["location"])
         second = idp.authorize((await c.get("/auth/login")).headers["location"])
         assert list(c.cookies) == ["session"]
