@@ -153,3 +153,24 @@ async def test_session_ends_after_eight_hours_also_with_a_longer_max_age(
     assert (await browser.get("/me")).status_code == 200
     clock.advance(20)
     assert (await browser.get("/me")).status_code == 401
+
+
+async def test_values_of_a_visitor_end_also_if_the_client_keeps_the_cookie(clock: Clock) -> None:
+    """A browser deletes the cookie after `max_age`. fastgate must not rely on this."""
+    app = FastAPI()
+    add_session_middleware(app, secret_key=SECRET_KEY, max_age=MAX_AGE)
+
+    @app.get("/theme")
+    async def theme(request: Request, new: str | None = None) -> str | None:
+        if new is not None:
+            request.session["theme"] = new
+        return request.session.get("theme")
+
+    async with open_browser(app) as browser:
+        ((name, value),) = (await browser.get("/theme?new=dark")).cookies.items()
+        browser.cookies.clear()
+        cookie = {"cookie": f"{name}={value}"}
+        clock.advance(MAX_AGE)
+        assert (await browser.get("/theme", headers=cookie)).json() == "dark"
+        clock.advance(1)
+        assert (await browser.get("/theme", headers=cookie)).json() is None

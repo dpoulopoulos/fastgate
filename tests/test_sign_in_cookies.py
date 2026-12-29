@@ -12,7 +12,7 @@ from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.routing import Mount
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastgate import Provider, ProviderConfig, add_session_middleware, create_router
 
@@ -551,3 +551,58 @@ async def test_sign_in_cookie_of_an_old_secret_key_does_not_hide_the_new_ones(
     assert callback.request.headers["cookie"].startswith(f"{old_name}=")
     assert callback.status_code == 303
     assert (await browser.get("/me")).status_code == 200
+
+
+class SessionWithoutSigner(SessionMiddleware):
+    """A subclass that keeps the session at the server, so it signs no cookie."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Start with an empty session."""
+        self.app = app
+        self.session: dict[str, Any] = {}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Give the session to the application."""
+        scope["session"] = self.session
+        await self.app(scope, receive, send)
+
+
+async def test_sign_in_works_with_a_session_middleware_that_has_no_signer(
+    idp: FakeIdP, new_provider: Callable[[], Provider]
+) -> None:
+    """There is no key for a cookie, so the values of the sign-in stay in the session."""
+    app = FastAPI()
+    app.add_middleware(SessionWithoutSigner)
+    app.include_router(create_router(new_provider()), prefix="/auth")
+    add_me_route(app)
+    async with open_browser(app) as browser:
+        location = (await browser.get("/auth/login")).headers["location"]
+        assert (await browser.get(idp.authorize(location))).status_code == 303
+        assert (await browser.get("/me")).status_code == 200
+
+
+async def test_own_values_in_the_session_are_no_sign_in_values(
+    new_provider: Callable[[], Provider],
+) -> None:
+    """The sign-ins are in the session here, because fastgate cannot find this middleware."""
+    app = FastAPI()
+    app.include_router(create_router(new_provider()), prefix="/auth")
+
+    @app.get("/theme")
+    async def set_theme(request: Request) -> None:
+        request.session["theme"] = "dark"
+
+    async with open_browser(SessionMiddleware(app, secret_key=SECRET_KEY)) as browser:
+        await browser.get("/theme")
+        response = await browser.get("/auth/callback?code=code-1&state=forged")
+    description = response.json()["detail"]["error_description"]
+    assert description.startswith("This browser sent no values of a sign-in in progress.")
+
+
+async def test_name_of_the_sign_in_cookie_is_the_one_of_the_documentation(
+    browser: httpx2.AsyncClient,
+) -> None:
+    """The name has the `state`, and nothing else after the prefix."""
+    response = await browser.get("/auth/login")
+    state = httpx2.URL(response.headers["location"]).params["state"]
+    assert list(response.cookies) == [PREFIX + state]

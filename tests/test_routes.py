@@ -1621,3 +1621,14 @@ async def test_sign_in_with_a_key_that_is_not_rsa(
     idp.use_key(key_type.generate_key(curve, parameters=parameters))
     idp.metadata["id_token_signing_alg_values_supported"] = [algorithm]
     assert (await browser.get(await sign_in())).status_code == 303
+
+
+async def test_other_cookies_do_not_change_the_cause_of_a_missing_sign_in(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """A session and the cookies of other applications are no sign-in values."""
+    await browser.get(await sign_in())
+    browser.cookies.set("theme", "dark", domain="app.example.com")
+    response = await browser.get("/auth/callback?code=code-1&state=forged")
+    description = response.json()["detail"]["error_description"]
+    assert description.startswith("This browser sent no values of a sign-in in progress.")
