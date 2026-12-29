@@ -4,6 +4,8 @@ import copy
 import hashlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
+from types import TracebackType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -76,6 +78,76 @@ class RefusedMetadataError(OAuthError):
 METADATA_ERRORS = (MismatchingIssuerError, RefusedMetadataError)
 
 
+class _Outcome:
+    """The end of a request that many callers share.
+
+    Attributes:
+        ended: Set when the request ends.
+        answered: True if the request gave a result.
+        result: The result of the request.
+        error: The error of the request, if it failed.
+        traceback: The place of the error.
+    """
+
+    def __init__(self) -> None:
+        """Create the outcome of a request that has no answer yet."""
+        self.ended = anyio.Event()
+        self.answered = False
+        self.result: Any = None
+        self.error: Exception | None = None
+        self.traceback: TracebackType | None = None
+
+
+class _SharedRequest:
+    """A request to the provider that is on its way at most one time.
+
+    The first caller sends the request. The callers that come before its end
+    wait, and get the same result or the same error. Nothing stays after the
+    end, so the next caller sends a new request.
+
+    If the caller that sends the request is cancelled, one of the callers that
+    wait sends it again. No task runs in the background, so this works with
+    each event loop that anyio supports.
+    """
+
+    def __init__(self) -> None:
+        """Create the object. No request is on its way."""
+        self._outcome: _Outcome | None = None
+
+    async def run(self, send: Callable[[], Awaitable[Any]]) -> Any:
+        """Return the result of the request on its way, or of a new one.
+
+        Args:
+            send: Sends the request. It must not call `run` of this object,
+                because it then waits for itself.
+
+        Raises:
+            Exception: The error of `send`, for each caller.
+        """
+        while (outcome := self._outcome) is not None:
+            await outcome.ended.wait()
+            if outcome.error is not None:
+                # Each `raise` adds to the traceback of the shared error.
+                # Start again from the place of the error, so that the log
+                # records do not grow with the number of callers.
+                raise outcome.error.with_traceback(outcome.traceback)
+            if outcome.answered:
+                return outcome.result
+            # The caller that sent the request was cancelled.
+        self._outcome = outcome = _Outcome()
+        try:
+            outcome.result = await send()
+            outcome.answered = True
+        except Exception as error:
+            outcome.error = error
+            outcome.traceback = error.__traceback__
+            raise
+        finally:
+            self._outcome = None
+            outcome.ended.set()
+        return outcome.result
+
+
 class _OIDCApp(StarletteOAuth2App):
     """An Authlib client that checks the answers of the provider and adapts to them.
 
@@ -98,6 +170,12 @@ class _OIDCApp(StarletteOAuth2App):
     # Set while a request for the signing keys has no answer yet. The event is
     # set when the request ends.
     _keys_request: anyio.Event | None = None
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Create the client. This does no network request."""
+        super().__init__(*args, **kwargs)
+        # The first load of the metadata.
+        self._first_load = _SharedRequest()
 
     async def fetch_access_token(self, *args: Any, **kwargs: Any) -> Any:
         """Fetch the tokens, then remove the `userinfo` field of the provider.
@@ -168,16 +246,17 @@ class _OIDCApp(StarletteOAuth2App):
     async def load_server_metadata(self) -> dict[str, Any]:
         """Return the metadata. Fetch it again first, if it is too old.
 
+        If there is no metadata yet, all the callers share one request.
+
         If the refresh fails, the old metadata and the old signing keys stay
         in use, and the next refresh waits for `_REFRESH_RETRY_INTERVAL`.
         """
         loaded_at = self.server_metadata.get("_loaded_at")
+        if loaded_at is None:
+            await self._first_load.run(super().load_server_metadata)
+            return self.server_metadata
         now = time.time()
-        if (
-            loaded_at is not None
-            and now - loaded_at >= _CACHE_LIFETIME
-            and now >= self._next_refresh
-        ):
+        if now - loaded_at >= _CACHE_LIFETIME and now >= self._next_refresh:
             # Set this before the first request, so that only one visitor
             # starts the refresh.
             self._next_refresh = now + _REFRESH_RETRY_INTERVAL
@@ -190,8 +269,7 @@ class _OIDCApp(StarletteOAuth2App):
                     _REFRESH_RETRY_INTERVAL,
                     exc_info=error,
                 )
-        metadata: dict[str, Any] = await super().load_server_metadata()
-        return metadata
+        return self.server_metadata
 
     async def _refresh(self) -> None:
         """Fetch the discovery document again, and then the signing keys.
