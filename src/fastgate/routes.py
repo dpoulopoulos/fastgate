@@ -8,8 +8,10 @@ import httpx2
 from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.base_client import MismatchingStateError
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.responses import RedirectResponse
+from starlette.types import Receive, Scope, Send
 
 from fastgate._session import (
     CLIENT_ATTRIBUTE,
@@ -20,6 +22,7 @@ from fastgate._session import (
     save_user,
     sign_in_request,
 )
+from fastgate.middleware import call_with_sign_ins
 from fastgate.provider import METADATA_ERRORS, PROVIDER_ERRORS, Provider
 from fastgate.user import User, _without_halves
 
@@ -49,6 +52,14 @@ _WRONG_KEY = (
 )
 
 
+class _Route(APIRoute):
+    """A route of fastgate. Its answer, also the one for an error, saves the sign-in cookies."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle the request with the sign-ins in progress in the scope."""
+        await call_with_sign_ins(super().handle, scope, receive, send)
+
+
 def create_router(
     provider: Provider, *, after_login: str = "/", after_logout: str = "/"
 ) -> APIRouter:
@@ -67,7 +78,7 @@ def create_router(
     Returns:
         A router to include in the application, for example with the prefix `/auth`.
     """
-    router = APIRouter()
+    router = APIRouter(route_class=_Route)
 
     @router.get("/login")
     async def login(request: Request) -> RedirectResponse:
