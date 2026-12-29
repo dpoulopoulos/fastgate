@@ -59,8 +59,8 @@ class ProviderConfig(BaseSettings):
         client_id: The client ID that the provider gave to this application.
         client_secret: The client secret that the provider gave to this application.
         redirect_uri: The URL that the provider sends the user back to after sign-in.
-        scopes: The scopes to request. They must include `openid`. In the
-            environment, this is a JSON list.
+        scopes: The scopes to request, one in each item. They must include
+            `openid`. In the environment, this is a JSON list.
     """
 
     # pydantic puts the input values in the text of a validation error. At
@@ -120,8 +120,14 @@ class ProviderConfig(BaseSettings):
 
     @field_validator("scopes")
     @classmethod
-    def _require_openid(cls, scopes: tuple[str, ...]) -> tuple[str, ...]:
-        """Reject scopes without `openid`, because then there is no ID token."""
+    def _check_scopes(cls, scopes: tuple[str, ...]) -> tuple[str, ...]:
+        """Reject scopes without `openid`, because then there is no ID token.
+
+        Each item is one scope, because the callback looks for `profile` and `email`
+        in the tuple. The provider gets all of them with a space between two.
+        """
+        if any(scope.split() != [scope] for scope in scopes):
+            raise ValueError("must have one scope in each item, with no white space in it")
         if "openid" not in scopes:
             raise ValueError("scopes must include 'openid'")
         return scopes
