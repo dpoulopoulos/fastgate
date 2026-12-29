@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import time
@@ -121,6 +122,7 @@ class FakeIdP:
         self.responses: dict[str, httpx2.Response] = {}
         self.deny = False
         self._codes: dict[str, dict[str, str]] = {}
+        self._code_numbers = itertools.count(1)
 
     def use_key(self, key: ECKey | OKPKey | RSAKey) -> None:
         """Change the signing key, as a provider does from time to time."""
@@ -144,7 +146,7 @@ class FakeIdP:
         params = {
             key: values[0] for key, values in parse_qs(urlsplit(authorization_url).query).items()
         }
-        code = f"code-{len(self._codes) + 1}"
+        code = f"code-{next(self._code_numbers)}"
         self._codes[code] = params
         return f"{params['redirect_uri']}?{urlencode({'code': code, 'state': params['state']})}"
 

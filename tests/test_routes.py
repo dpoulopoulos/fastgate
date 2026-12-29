@@ -474,6 +474,16 @@ async def test_callback_refuses_a_sign_in_after_ten_minutes(
     assert (await browser.get("/me")).status_code == 401
 
 
+async def test_two_open_sign_ins_never_have_the_same_code(
+    browser: httpx2.AsyncClient, sign_in: SignIn
+) -> None:
+    """The fake provider does not give the code of an open sign-in to a new one."""
+    first, second = await sign_in(), await sign_in()
+    assert (await browser.get(first)).status_code == 303
+    await sign_in()
+    assert (await browser.get(second)).status_code == 303
+
+
 async def test_callback_with_a_wrong_code_is_rejected(
     browser: httpx2.AsyncClient, sign_in: SignIn
 ) -> None:
