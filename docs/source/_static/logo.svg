@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="fastgate logo">
+  <rect width="128" height="128" rx="30" fill="#F2441D"/>
+  <g transform="translate(18 18) scale(0.9583)" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 80V46"/>
+    <path d="M28 46L78 24"/>
+    <path d="M72 80V62"/>
+  </g>
+</svg>

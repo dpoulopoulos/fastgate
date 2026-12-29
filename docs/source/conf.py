@@ -30,3 +30,19 @@ myst_heading_anchors = 3
 
 html_theme = "furo"
 html_title = "fastgate"
+html_static_path = ["_static"]
+html_logo = "_static/logo.svg"
+html_favicon = "_static/logo.svg"
+
+# The brand color is vermilion (#F2441D). Links use a darker shade on a light
+# background and a lighter shade on a dark background, so the text stays easy to read.
+html_theme_options = {
+    "light_css_variables": {
+        "color-brand-primary": "#C8340F",
+        "color-brand-content": "#C8340F",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#FF6A45",
+        "color-brand-content": "#FF6A45",
+    },
+}
