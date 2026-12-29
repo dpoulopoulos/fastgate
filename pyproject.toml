@@ -6,6 +6,24 @@ readme = "README.md"
 authors = [
     { name = "Dimitris Poulopoulos", email = "dimitris.a.poulopoulos@gmail.com" }
 ]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["fastapi", "authentication", "oidc", "openid-connect", "oauth2"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP :: Session",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
 requires-python = ">=3.11"
 dependencies = [
     "anyio>=4.10.0",
@@ -19,6 +37,11 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "starlette>=1.6.0",
 ]
+
+[project.urls]
+Documentation = "https://dpoulopoulos.github.io/fastgate/"
+Repository = "https://github.com/dpoulopoulos/fastgate"
+Issues = "https://github.com/dpoulopoulos/fastgate/issues"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
