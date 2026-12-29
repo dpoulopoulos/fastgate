@@ -366,7 +366,9 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
     return clients
 
 
-def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
+def _clients_of(
+    routes: Iterable[object], seen: dict[int, object] | None = None
+) -> Iterator[tuple[str, str]]:
     """Find the clients of the fastgate routes, also in routers and mounted applications.
 
     The search does not go into a mounted application that has its own
@@ -378,16 +380,25 @@ def _clients_of(routes: Iterable[object]) -> Iterator[tuple[str, str]]:
     router in `original_router`. That attribute is not a public API of FastAPI,
     so the sign-in route checks that this search still finds it. See
     `fastgate.routes`.
+
+    The search reads each route only one time, so it also ends for a circle. An
+    application can mount itself, and a route of Bottle keeps its application in
+    `app`. `seen` keeps each route, because Python can give the `id` of an object
+    that is gone to a new one.
     """
+    seen = {} if seen is None else seen
     for route in routes:
+        if id(route) in seen:
+            continue
+        seen[id(route)] = route
         client = getattr(getattr(route, "endpoint", None), CLIENT_ATTRIBUTE, None)
         if isinstance(client, tuple):
             yield client
         if _has_own_session(getattr(route, "app", None)):
             continue
-        yield from _clients_of(getattr(route, "routes", None) or _routes_behind(route))
+        yield from _clients_of(getattr(route, "routes", None) or _routes_behind(route), seen)
         included = getattr(route, "original_router", None)
-        yield from _clients_of(getattr(included, "routes", None) or ())
+        yield from _clients_of(getattr(included, "routes", None) or (), seen)
 
 
 def _has_own_session(app: object) -> bool:
