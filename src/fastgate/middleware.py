@@ -266,21 +266,12 @@ class _SessionKeeper:
             # session in the same scope. Starlette saves the session that is
             # there now, so put the one of fastgate back.
             current, scope["session"] = scope["session"], session
-            message.setdefault("headers", [])  # ASGI does not require the key.
-            headers = MutableHeaders(scope=message)
             cookies = self.sign_in_cookies.headers(sign_ins_before, sign_ins)
-            # The cookies are for one user, so a shared cache must not reuse them.
-            varies = bool(cookies)
             if cookie is not None:
                 if started_with in activity:  # Activity until the answer starts, not ends.
                     activity[started_with] = int(time.time())
-                live = live_session_id(scope)
-                varies = varies or started_with is not None or live is not None
-                cookies += cookie.headers(started_with, live)
-            if varies:
-                headers.add_vary_header("Cookie")
-            for value in cookies:
-                headers.append("Set-Cookie", value)
+                cookies += cookie.headers(started_with, live_session_id(scope))
+            _add_cookies(message, cookies)
             await send(message)
             # The mounted application can still use its session.
             scope["session"] = current
@@ -469,6 +460,19 @@ def add_session_middleware(
         idle_timeout=idle_timeout,
         https_only=https_only,
     )
+
+
+def _add_cookies(message: Message, cookies: list[str]) -> None:
+    """Add the `Set-Cookie` values to the start of an answer.
+
+    The cookies are for one user, so a shared cache must not reuse them.
+    """
+    message.setdefault("headers", [])  # ASGI does not require the key.
+    headers = MutableHeaders(scope=message)
+    if cookies:
+        headers.add_vary_header("Cookie")
+    for value in cookies:
+        headers.append("Set-Cookie", value)
 
 
 def _without_disguised_names(cookies: bytes) -> bytes:
