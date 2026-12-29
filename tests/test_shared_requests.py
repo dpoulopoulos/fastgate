@@ -1,5 +1,6 @@
 """Tests for the requests to the provider that many callers share."""
 
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -245,3 +246,22 @@ async def test_first_sign_ins_send_one_request_of_each_type(
     assert idp.calls.count(idp.discovery_url) == 1
     assert idp.calls.count(idp.jwks_url) == 1
     assert idp.calls.count(idp.token_url) == COUNT
+
+
+async def test_traceback_of_a_shared_error_does_not_grow(idp: FakeIdP, provider: Provider) -> None:
+    """The log record of each caller shows the place of the error, and has the same size."""
+    idp.down = True
+    records: list[list[str]] = []
+
+    async def call() -> None:
+        try:
+            await provider.metadata()
+        except httpx2.HTTPStatusError as error:
+            records.append([frame.name for frame in traceback.extract_tb(error.__traceback__)])
+
+    await call_at_the_same_moment(call)
+    assert idp.calls == [idp.discovery_url]
+    assert len(records) == COUNT
+    assert {names[-1] for names in records} == {"raise_for_status"}
+    # The first caller sends the request, so its traceback is a different one.
+    assert len({len(names) for names in records[1:]}) == 1
