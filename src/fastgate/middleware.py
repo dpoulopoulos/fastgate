@@ -44,7 +44,41 @@ _MIN_SECRET_KEY_LENGTH = 32
 _SCOPE_KEYS = ("session", FACTS_SCOPE_KEY)
 
 
-class _ActivityCookie:
+class _SignedCookies:
+    """The signed cookies of one kind. Each kind has its own names and signature.
+
+    A browser accepts the `__Host-` prefix only with the correct attributes, also
+    for the answer that deletes a cookie. Thus they are in one place.
+    """
+
+    _KIND: str
+
+    def __init__(self, secret_key: str, max_age: int, https_only: bool, cookie_name: str) -> None:
+        """Make the signer and the attributes of the cookies."""
+        # The salt makes the signature different from the ones of the other cookies.
+        self._serializer = URLSafeSerializer(secret_key, salt=f"fastgate.{self._KIND}")
+        self._name_prefix = _cookie_name(f"{cookie_name}_{self._KIND}_", https_only)
+        self._max_age = max_age
+        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+
+    def _content(self, value: str) -> Any:
+        """Return the content of a cookie, or `None` if its signature is wrong."""
+        try:
+            return self._serializer.loads(value)
+        except BadSignature:
+            return None
+
+    def _saving_header(self, name: str, content: object) -> str:
+        """Return the `Set-Cookie` value that saves the content."""
+        value = self._serializer.dumps(content)
+        return f"{name}={value}; Max-Age={self._max_age}; {self._flags}"
+
+    def _deletion_header(self, name: str) -> str:
+        """Return the `Set-Cookie` value that deletes the cookie."""
+        return f"{name}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
+
+
+class _ActivityCookie(_SignedCookies):
     """The signed cookie with the time of the last request of one session.
 
     The session cookie holds the user and the values of the application. If
@@ -58,25 +92,14 @@ class _ActivityCookie:
     does not count for another one.
     """
 
-    def __init__(
-        self, secret_key: str, idle_timeout: int, https_only: bool, cookie_name: str
-    ) -> None:
-        """Make the signer and the attributes of the cookie."""
-        # The salt makes the signature different from the one of the session cookie.
-        self._serializer = URLSafeSerializer(secret_key, salt="fastgate.activity")
-        self._max_age = idle_timeout
-        self._name_prefix = _cookie_name(f"{cookie_name}_activity_", https_only)
-        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+    _KIND = "activity"
 
     def read(self, scope: Scope, session: str) -> int | None:
         """Return the time of the last request of the session, or `None` if no cookie proves it."""
         value = HTTPConnection(scope).cookies.get(self._name_prefix + session)
         if value is None:
             return None
-        try:
-            content = self._serializer.loads(value)
-        except BadSignature:
-            return None
+        content = self._content(value)
         if not isinstance(content, dict) or content.get("sid") != session:
             return None
         seen = content.get("seen")
@@ -84,17 +107,15 @@ class _ActivityCookie:
 
     def header(self, session: str) -> str:
         """Return the `Set-Cookie` value that saves this moment for the session."""
-        value = self._serializer.dumps({"sid": session, "seen": int(time.time())})
-        name = self._name_prefix + session
-        return f"{name}={value}; Max-Age={self._max_age}; {self._flags}"
+        content = {"sid": session, "seen": int(time.time())}
+        return self._saving_header(self._name_prefix + session, content)
 
     def deletion_header(self, session: str) -> str:
         """Return the `Set-Cookie` value that deletes the cookie of the session."""
-        name = self._name_prefix + session
-        return f"{name}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
+        return self._deletion_header(self._name_prefix + session)
 
 
-class _SignInCookies:
+class _SignInCookies(_SignedCookies):
     """The signed cookies with the values of the sign-ins in progress, one for each sign-in.
 
     If the values were in the session cookie, the sign-in route would send
@@ -107,12 +128,7 @@ class _SignInCookies:
     key too, and the signature covers it.
     """
 
-    def __init__(self, secret_key: str, https_only: bool, cookie_name: str) -> None:
-        """Make the signer and the attributes of the cookies."""
-        # The salt makes the signature different from the ones of the other cookies.
-        self._serializer = URLSafeSerializer(secret_key, salt="fastgate.sign_in")
-        self._name_prefix = _cookie_name(f"{cookie_name}_sign_in_", https_only)
-        self._flags = "path=/; httponly; samesite=lax" + ("; secure" if https_only else "")
+    _KIND = "sign_in"
 
     def read(self, scope: Scope) -> dict[str, Any]:
         """Return the values of the sign-ins that the browser sent, by the key of Authlib.
@@ -123,10 +139,10 @@ class _SignInCookies:
         for name, value in HTTPConnection(scope).cookies.items():
             if not name.startswith(self._name_prefix):
                 continue
-            try:
-                key, values = self._serializer.loads(value)
-            except BadSignature:
+            content = self._content(value)
+            if content is None:
                 continue
+            key, values = content
             if self._name(key) == name:
                 sign_ins[key] = values
         return sign_ins
@@ -134,16 +150,11 @@ class _SignInCookies:
     def headers(self, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         """Return the `Set-Cookie` values that save the new sign-ins and delete the removed ones."""
         saved = [
-            f"{self._name(key)}={self._serializer.dumps([key, after[key]])}; "
-            f"Max-Age={_SIGN_IN_STATE_LIFETIME}; {self._flags}"
+            self._saving_header(self._name(key), [key, after[key]])
             for key in after
             if key not in before
         ]
-        deleted = [
-            f"{self._name(key)}=null; expires=Thu, 01 Jan 1970 00:00:00 GMT; {self._flags}"
-            for key in before
-            if key not in after
-        ]
+        deleted = [self._deletion_header(self._name(key)) for key in before if key not in after]
         return saved + deleted
 
     def _name(self, key: str) -> str:
@@ -275,7 +286,7 @@ class _SessionMiddleware(SessionMiddleware):
         super().__init__(
             _SessionKeeper(
                 app,
-                _SignInCookies(secret_key, https_only, cookie_name),
+                _SignInCookies(secret_key, _SIGN_IN_STATE_LIFETIME, https_only, cookie_name),
                 activity_cookie,
                 max_age,
                 idle_timeout,
