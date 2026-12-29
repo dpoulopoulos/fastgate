@@ -154,3 +154,7 @@ Build the documentation:
 ```bash
 uv run sphinx-build -W docs/source docs/build/html
 ```
+
+## License
+
+fastgate has the [Apache License 2.0](LICENSE).
