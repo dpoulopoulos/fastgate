@@ -7,7 +7,14 @@ import pytest
 from pydantic import ValidationError
 
 from fastgate import User
-from fastgate._session import SESSION_LIFETIME, clear_user, load_user, save_user
+from fastgate._session import (
+    FACTS_SCOPE_KEY,
+    SESSION_LIFETIME,
+    SessionFacts,
+    clear_user,
+    load_user,
+    save_user,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -69,6 +76,15 @@ def test_user_is_immutable() -> None:
     user = User.from_claims(CLAIMS)
     with pytest.raises(ValidationError, match="frozen"):
         user.id = "user-2"  # type: ignore[misc]
+
+
+def _add_facts(
+    request: Any, *, max_age: int = SESSION_LIFETIME, idle_timeout: int | None = None
+) -> SessionFacts:
+    """Give the request the facts that the session middleware of fastgate puts in its scope."""
+    facts = SessionFacts(app=None, max_age=max_age, idle_timeout=idle_timeout)
+    request.scope[FACTS_SCOPE_KEY] = facts
+    return facts
 
 
 async def test_saved_user_can_be_loaded(request_with_session: Any) -> None:
@@ -135,16 +151,16 @@ async def test_session_has_an_id_and_no_time_with_an_idle_timeout(
     request_with_session: Any,
 ) -> None:
     """The time of the last request is not in the session, so no answer must send it again."""
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    facts = _add_facts(request_with_session, idle_timeout=900)
     await save_user(request_with_session, User.from_claims(CLAIMS))
     saved = request_with_session.session["_fastgate_user"]
     assert set(saved) == {*User.model_fields, "exp", "sid"}
-    assert list(request_with_session.scope["fastgate.activity"]) == [saved["sid"]]
+    assert list(facts.activity) == [saved["sid"]]
 
 
 async def test_each_sign_in_gets_a_new_session_id(request_with_session: Any) -> None:
     """The time of an old session does not count for a new one."""
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    _add_facts(request_with_session, idle_timeout=900)
     await save_user(request_with_session, User.from_claims(CLAIMS))
     first = request_with_session.session["_fastgate_user"]["sid"]
     await save_user(request_with_session, User.from_claims(CLAIMS))
@@ -153,7 +169,7 @@ async def test_each_sign_in_gets_a_new_session_id(request_with_session: Any) -> 
 
 async def test_user_is_loaded_before_the_idle_timeout(request_with_session: Any) -> None:
     """With an idle timeout, the sign-in is the first activity."""
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    _add_facts(request_with_session, idle_timeout=900)
     await save_user(request_with_session, User.from_claims(CLAIMS))
     assert await load_user(request_with_session) == User.from_claims(CLAIMS)
 
@@ -162,9 +178,9 @@ async def test_user_expires_after_the_idle_timeout(
     request_with_session: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The session ends when the last request is older than the idle timeout."""
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    facts = _add_facts(request_with_session, idle_timeout=900)
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    (seen,) = request_with_session.scope["fastgate.activity"].values()
+    (seen,) = facts.activity.values()
     monkeypatch.setattr("time.time", lambda: seen + 901)
     assert await load_user(request_with_session) is None
 
@@ -173,9 +189,9 @@ async def test_user_is_not_loaded_without_a_proof_of_the_last_request(
     request_with_session: Any,
 ) -> None:
     """With an idle timeout, the session alone does not sign the user in."""
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    facts = _add_facts(request_with_session, idle_timeout=900)
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    request_with_session.scope["fastgate.activity"] = {"another-session": int(time.time())}
+    facts.activity = {"another-session": int(time.time())}
     assert await load_user(request_with_session) is None
 
 
@@ -184,13 +200,13 @@ async def test_session_from_before_the_idle_timeout_was_set_is_rejected(
 ) -> None:
     """A session without an ID cannot prove that the user is active."""
     await save_user(request_with_session, User.from_claims(CLAIMS))
-    request_with_session.scope["fastgate.idle_timeout"] = 900
+    _add_facts(request_with_session, idle_timeout=900)
     assert await load_user(request_with_session) is None
 
 
 async def test_user_expires_after_a_shorter_max_age(request_with_session: Any) -> None:
     """The session ends at the `max_age` of the cookie, if that comes first."""
-    request_with_session.scope["fastgate.max_age"] = 900
+    _add_facts(request_with_session, max_age=900)
     before = int(time.time())
     await save_user(request_with_session, User.from_claims(CLAIMS))
     assert before + 900 <= request_with_session.session["_fastgate_user"]["exp"] <= before + 901
@@ -200,7 +216,7 @@ async def test_user_expires_after_the_session_lifetime_with_a_longer_max_age(
     request_with_session: Any,
 ) -> None:
     """A longer `max_age` does not move the fixed limit."""
-    request_with_session.scope["fastgate.max_age"] = SESSION_LIFETIME * 2
+    _add_facts(request_with_session, max_age=SESSION_LIFETIME * 2)
     before = int(time.time())
     await save_user(request_with_session, User.from_claims(CLAIMS))
     expires_at = request_with_session.session["_fastgate_user"]["exp"]
