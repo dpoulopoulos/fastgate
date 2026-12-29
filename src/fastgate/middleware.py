@@ -13,14 +13,9 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fastgate._session import (
-    ACTIVITY_SCOPE_KEY,
-    APP_SCOPE_KEY,
-    ENDED_SESSION_SCOPE_KEY,
-    IDLE_TIMEOUT_SCOPE_KEY,
-    MAX_AGE_SCOPE_KEY,
-    OWN_SESSION_SCOPE_KEY,
+    FACTS_SCOPE_KEY,
     SESSION_LIFETIME,
-    SIGN_INS_SCOPE_KEY,
+    SessionFacts,
     end_invalid_session,
     live_session_id,
     session_id,
@@ -46,16 +41,7 @@ _HOST_PREFIX = "__Host-"
 _MIN_SECRET_KEY_LENGTH = 32
 # The keys of the ASGI scope that hold the session of one application, and the
 # facts about it. A mounted application writes its own values to them.
-_SCOPE_KEYS = (
-    "session",
-    MAX_AGE_SCOPE_KEY,
-    APP_SCOPE_KEY,
-    IDLE_TIMEOUT_SCOPE_KEY,
-    ACTIVITY_SCOPE_KEY,
-    OWN_SESSION_SCOPE_KEY,
-    SIGN_INS_SCOPE_KEY,
-    ENDED_SESSION_SCOPE_KEY,
-)
+_SCOPE_KEYS = ("session", FACTS_SCOPE_KEY)
 
 
 class _ActivityCookie:
@@ -169,11 +155,11 @@ class _SessionKeeper:
     """An ASGI application that puts the session in order, then calls the next one.
 
     It runs inside the session middleware, after Starlette read the session
-    from the cookie, and before the route. It removes the values of a session
-    that ended. It reads and writes the cookies of the sign-ins in progress, and
-    with an idle timeout the cookie with the time of the last request. When the
-    answer starts, it puts the session of fastgate back in the scope, for
-    Starlette to save.
+    from the cookie, and before the route. It puts the facts about that session
+    in the scope, and removes the values of a session that ended. It reads and
+    writes the cookies of the sign-ins in progress, and with an idle timeout the
+    cookie with the time of the last request. When the answer starts, it puts
+    the session of fastgate back in the scope, for Starlette to save.
     """
 
     def __init__(
@@ -181,9 +167,13 @@ class _SessionKeeper:
         app: ASGIApp,
         sign_in_cookies: _SignInCookies,
         activity_cookie: _ActivityCookie | None,
+        max_age: int,
+        idle_timeout: int | None,
     ) -> None:
         """Wrap the next application. Without an idle timeout, there is no activity cookie."""
         self.app = app
+        self.max_age = max_age
+        self.idle_timeout = idle_timeout
         self.sign_in_cookies = sign_in_cookies
         self.activity_cookie = activity_cookie
 
@@ -196,15 +186,20 @@ class _SessionKeeper:
         """
         cookie = self.activity_cookie
         started_with = session_id(scope) if cookie is not None else None
-        # A dictionary, so that `save_user` can add to it from a copy of the scope.
-        activity: dict[str, int] = {}
-        scope[ACTIVITY_SCOPE_KEY] = activity
+        facts = SessionFacts(
+            app=scope.get("app"),
+            max_age=self.max_age,
+            # Also without an idle timeout, because the outer application can have one.
+            idle_timeout=self.idle_timeout,
+            session=scope.get("session"),  # A lifespan has none.
+        )
+        # The check below needs the facts, so put them in the scope first.
+        scope[FACTS_SCOPE_KEY] = facts
+        activity = facts.activity
         if cookie is not None and started_with is not None:
             last_seen = cookie.read(scope, started_with)
             if last_seen is not None:
                 activity[started_with] = last_seen
-        # Set this first. The check below asks whose session the request has.
-        scope[OWN_SESSION_SCOPE_KEY] = scope.get("session")  # A lifespan has none.
         end_invalid_session(scope)
         if scope["type"] != "http":
             # A WebSocket connection sends no cookie, so it is not activity.
@@ -214,7 +209,7 @@ class _SessionKeeper:
         sign_ins_before = self.sign_in_cookies.read(scope)
         # The routes of fastgate change this dictionary, also from a copy of the scope.
         sign_ins = dict(sign_ins_before)
-        scope[SIGN_INS_SCOPE_KEY] = (session, sign_ins)
+        facts.sign_ins = sign_ins
 
         async def send_with_session(message: Message) -> None:
             if message["type"] != "http.response.start":
@@ -254,8 +249,8 @@ class _SessionMiddleware(SessionMiddleware):
 
     The sign-in needs `max_age` to fix the end of the session. The check of
     the session needs the application, to find its providers, and the idle
-    timeout. The values are in the ASGI scope, so a mounted sub-application
-    gets them too.
+    timeout. `_SessionKeeper` puts these `SessionFacts` in the ASGI scope, so a
+    mounted sub-application gets them too.
     """
 
     def __init__(
@@ -268,7 +263,7 @@ class _SessionMiddleware(SessionMiddleware):
         https_only: bool,
         idle_timeout: int | None,
     ) -> None:
-        """Keep the idle timeout, and give the other options to Starlette.
+        """Give the options to Starlette, and the facts to `_SessionKeeper`.
 
         Each request goes through `_SessionKeeper`.
         """
@@ -279,7 +274,11 @@ class _SessionMiddleware(SessionMiddleware):
         )
         super().__init__(
             _SessionKeeper(
-                app, _SignInCookies(secret_key, https_only, cookie_name), activity_cookie
+                app,
+                _SignInCookies(secret_key, https_only, cookie_name),
+                activity_cookie,
+                max_age,
+                idle_timeout,
             ),
             secret_key=secret_key,
             session_cookie=_cookie_name(f"{cookie_name}_session", https_only),
@@ -287,10 +286,9 @@ class _SessionMiddleware(SessionMiddleware):
             same_site=same_site,
             https_only=https_only,
         )
-        self.idle_timeout = idle_timeout
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Put the facts in the scope, then handle the session.
+        """Handle the session, and keep the values of an outer application.
 
         A mounted application gets the scope of the outer one. When its answer
         goes to the outer application, and when it ends, the values of the
@@ -303,10 +301,6 @@ class _SessionMiddleware(SessionMiddleware):
                 for name, value in scope["headers"]
             ]
         outer = {key: scope[key] for key in _SCOPE_KEYS if key in scope}
-        scope[MAX_AGE_SCOPE_KEY] = self.max_age
-        scope[APP_SCOPE_KEY] = scope.get("app")
-        # Also without an idle timeout, because the outer application can have one.
-        scope[IDLE_TIMEOUT_SCOPE_KEY] = self.idle_timeout
 
         async def send_to_outer(message: Message) -> None:
             inner = {key: scope[key] for key in outer}

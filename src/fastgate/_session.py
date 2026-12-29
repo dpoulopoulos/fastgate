@@ -9,6 +9,7 @@ for that reason: a database lookup must wait, and a cookie read does not.
 import secrets
 import time
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
@@ -21,30 +22,9 @@ from fastgate.user import User
 # The longest time that a user stays signed in, in seconds. The time starts at
 # sign-in and does not grow when the user is active.
 SESSION_LIFETIME = 8 * 60 * 60
-# Where the session middleware of fastgate puts the `max_age` of its cookie,
-# in the ASGI scope of each request.
-MAX_AGE_SCOPE_KEY = "fastgate.max_age"
-# Where the session middleware of fastgate puts its idle timeout, in the ASGI
-# scope of each request. Without an idle timeout, the value is `None`.
-IDLE_TIMEOUT_SCOPE_KEY = "fastgate.idle_timeout"
-# Where the session middleware of fastgate puts the time of the last request
-# of each session that it could prove, in the ASGI scope of each request. The
-# value is a dictionary from the session ID to the time. See `save_user`.
-ACTIVITY_SCOPE_KEY = "fastgate.activity"
-# Where the session middleware of fastgate puts the sign-ins in progress, in the
-# ASGI scope of each request: the session that they belong to, and a dictionary
-# with their values. The middleware saves each of them in a cookie of its own.
-SIGN_INS_SCOPE_KEY = "fastgate.sign_ins"
-# Where `end_invalid_session` puts the session that it removed values from, in
-# the ASGI scope of each request, or `None`. See `delete_ended_session`.
-ENDED_SESSION_SCOPE_KEY = "fastgate.ended_session"
-# Where the session middleware of fastgate puts the application that it
-# belongs to. A mounted sub-application has a different `scope["app"]`.
-APP_SCOPE_KEY = "fastgate.app"
-# Where the session middleware of fastgate puts its session, in the ASGI scope
-# of each request. A mounted application with a `SessionMiddleware` of its own
-# puts a different one in `scope["session"]`.
-OWN_SESSION_SCOPE_KEY = "fastgate.session"
+# Where the session middleware of fastgate puts its `SessionFacts`, in the ASGI
+# scope of each request. Read them with `_facts`.
+FACTS_SCOPE_KEY = "fastgate.facts"
 # Where `_configured_clients` keeps its result for one request, in the ASGI
 # scope: the application that it searched, and the clients that it found.
 _CLIENTS_SCOPE_KEY = "fastgate.clients"
@@ -65,6 +45,51 @@ _SESSION_ID = "sid"
 # progress, for a client with a name that starts with `oidc_`. See
 # `fastgate.provider`.
 _SIGN_IN_PREFIX = "_state_oidc_"
+
+
+@dataclass(eq=False)
+class SessionFacts:
+    """What the session middleware of fastgate knows about one session, for one request.
+
+    A mounted application gets the same scope, but it can have a different
+    session. Thus the facts hold their session, and `_facts` gives them only
+    for that one. A copy of the scope has the same object, so a change there is
+    seen everywhere.
+
+    Args:
+        app: The application that the session middleware belongs to. A mounted
+            sub-application has a different `scope["app"]`.
+        max_age: The `max_age` of the session cookie, in seconds.
+        idle_timeout: The idle timeout in seconds, or `None` if there is none.
+        session: The session of the middleware. A lifespan has none.
+        activity: The time of the last request of each session that the
+            request could prove, by the session ID. See `save_user`.
+        sign_ins: The values of the sign-ins in progress. The middleware saves
+            each of them in a cookie of its own. Only an HTTP request has them.
+        ended: `True` if `end_invalid_session` removed values from the session.
+            See `delete_ended_session`.
+    """
+
+    app: object
+    max_age: int
+    idle_timeout: int | None
+    session: object = None
+    activity: dict[str, int] = field(default_factory=dict)
+    sign_ins: dict[str, Any] | None = None
+    ended: bool = False
+
+
+def _facts(scope: Scope) -> SessionFacts | None:
+    """Return the facts about the session of the request, or `None` if there are none.
+
+    A mounted application with a different session middleware also gets the
+    scope of the outer application. The facts there are about the outer
+    session, so they do not count for its own one.
+    """
+    facts = scope.get(FACTS_SCOPE_KEY)
+    if isinstance(facts, SessionFacts) and facts.session is scope.get("session"):
+        return facts
+    return None
 
 
 async def save_user(request: Request, user: User, *, client_id: str | None = None) -> None:
@@ -99,10 +124,11 @@ async def save_user(request: Request, user: User, *, client_id: str | None = Non
     saved = {**user.model_dump(), _EXPIRES_AT: now + _lifetime(request)}
     if client_id is not None:
         saved[_CLIENT_ID] = client_id
-    if _idle_timeout(request.scope) is not None:
+    facts = _facts(request.scope)
+    if facts is not None and facts.idle_timeout is not None:
         session_id = secrets.token_hex(16)
         saved[_SESSION_ID] = session_id
-        request.scope.setdefault(ACTIVITY_SCOPE_KEY, {})[session_id] = now
+        facts.activity[session_id] = now
     request.session[_KEY] = saved
 
 
@@ -131,14 +157,9 @@ def has_sign_in_values(request: Request) -> bool:
 
 
 def _sign_ins(scope: Scope) -> dict[str, Any] | None:
-    """Return the sign-ins in progress, or `None` if the application keeps them in the session.
-
-    A mounted application with a different session middleware also gets the
-    scope of the outer application. The sign-ins there belong to the outer
-    session, so they do not count.
-    """
-    session, sign_ins = scope.get(SIGN_INS_SCOPE_KEY, (None, None))
-    return sign_ins if session is not None and session is scope.get("session") else None
+    """Return the sign-ins in progress, or `None` if the application keeps them in the session."""
+    facts = _facts(scope)
+    return None if facts is None else facts.sign_ins
 
 
 def _remove_values(session: dict[str, object]) -> None:
@@ -154,29 +175,8 @@ def _remove_values(session: dict[str, object]) -> None:
 
 def _lifetime(request: Request) -> int:
     """Return how long a new session lives: the smaller of `max_age` and the fixed limit."""
-    max_age = request.scope.get(MAX_AGE_SCOPE_KEY)
-    if isinstance(max_age, int) and not _is_other_session(request.scope):
-        return min(max_age, SESSION_LIFETIME)
-    return SESSION_LIFETIME
-
-
-def _idle_timeout(scope: Scope) -> int | None:
-    """Return the idle timeout of the application in seconds, or `None` if it has none."""
-    idle_timeout = scope.get(IDLE_TIMEOUT_SCOPE_KEY)
-    if isinstance(idle_timeout, int) and not _is_other_session(scope):
-        return idle_timeout
-    return None
-
-
-def _is_other_session(scope: Scope) -> bool:
-    """Tell if the session of the request is not the one of the fastgate middleware.
-
-    A mounted application with a different session middleware also gets the
-    scope of the outer application. The facts there are about the outer
-    session, so they do not count for its own one.
-    """
-    own_session = scope.get(OWN_SESSION_SCOPE_KEY)
-    return own_session is not None and scope.get("session") is not own_session
+    facts = _facts(request.scope)
+    return SESSION_LIFETIME if facts is None else min(facts.max_age, SESSION_LIFETIME)
 
 
 def _is_live(saved: dict[str, object], scope: Scope) -> bool:
@@ -190,12 +190,12 @@ def _is_live(saved: dict[str, object], scope: Scope) -> bool:
     expires_at = saved.get(_EXPIRES_AT)
     if not isinstance(expires_at, int) or expires_at < now:
         return False
-    idle_timeout = _idle_timeout(scope)
-    if idle_timeout is None:
+    facts = _facts(scope)
+    if facts is None or facts.idle_timeout is None:
         return True
-    activity = scope.get(ACTIVITY_SCOPE_KEY)
-    last_seen = activity.get(saved.get(_SESSION_ID)) if isinstance(activity, dict) else None
-    return isinstance(last_seen, int) and last_seen + idle_timeout >= now
+    session_id = saved.get(_SESSION_ID)
+    last_seen = facts.activity.get(session_id) if isinstance(session_id, str) else None
+    return isinstance(last_seen, int) and last_seen + facts.idle_timeout >= now
 
 
 def session_id(scope: Scope) -> str | None:
@@ -235,7 +235,6 @@ def end_invalid_session(scope: Scope) -> None:
     progress also stay, so that a new sign-in can finish.
     """
     session = scope.get("session")
-    scope[ENDED_SESSION_SCOPE_KEY] = None
     if not isinstance(session, dict) or _KEY not in session:
         return
     if _valid_user(session[_KEY], scope) is None:
@@ -243,7 +242,9 @@ def end_invalid_session(scope: Scope) -> None:
             if not key.startswith(_SIGN_IN_PREFIX):
                 # `del` tells Starlette to send the cookie. This does not.
                 dict.__delitem__(session, key)
-        scope[ENDED_SESSION_SCOPE_KEY] = session
+        facts = _facts(scope)
+        if facts is not None:
+            facts.ended = True
 
 
 def delete_ended_session(connection: HTTPConnection) -> None:
@@ -253,8 +254,8 @@ def delete_ended_session(connection: HTTPConnection) -> None:
     it is seldom late. A session with no values deletes the cookie.
     """
     session = connection.scope.get("session")
-    # A mounted application with a `SessionMiddleware` of its own has a different session.
-    if connection.scope.get(ENDED_SESSION_SCOPE_KEY) is session and isinstance(session, Session):
+    facts = _facts(connection.scope)
+    if facts is not None and facts.ended and isinstance(session, Session):
         session.modified = True
 
 
@@ -315,8 +316,10 @@ def _configured_clients(scope: Scope) -> frozenset[tuple[str, str]]:
     `scope["app"]`. If there are no clients there, the clients of the outer
     application count, so that not all clients are accepted.
     """
-    app = scope.get(APP_SCOPE_KEY) or scope.get("app")
-    if _is_other_session(scope):
+    facts = scope.get(FACTS_SCOPE_KEY)
+    # The outer application counts also for a different session, so do not use `_facts` here.
+    app = (facts.app if isinstance(facts, SessionFacts) else None) or scope.get("app")
+    if isinstance(facts, SessionFacts) and _facts(scope) is None:
         inner = scope.get("app")
         if next(_clients_of(getattr(inner, "routes", ())), None) is not None:
             app = inner
