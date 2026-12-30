@@ -4,7 +4,8 @@ fastgate has two groups of settings: the provider settings and the session setti
 
 ## Provider Settings
 
-`ProviderConfig` holds the settings for one OIDC provider. Each value can come from an environment
+`ProviderConfig` holds the settings for one OIDC provider. For a second provider, see
+[More Than One Provider](#more-than-one-provider). Each value can come from an environment
 variable or from an argument.
 
 | Environment variable | Argument | Required | Description |
@@ -94,12 +95,44 @@ the transport applies it.
 
 ### More Than One Provider
 
-fastgate is made for one provider. You can add a second one with a second `create_router` call, and
-a different prefix:
+One application can use more than one provider. Make one `Provider` for each of them, and include
+the router of each one with a different prefix.
+
+The `FASTGATE_` environment variables hold the settings of one provider only. Thus give the
+settings of each provider as arguments. You can read them from environment variables with your own
+names:
 
 ```python
+import os
+
+from fastgate import Provider, ProviderConfig, create_router
+
+google = Provider(
+    ProviderConfig(
+        issuer="https://accounts.google.com",
+        client_id=os.environ["GOOGLE_CLIENT_ID"],
+        client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
+        redirect_uri="https://app.example.com/auth/google/callback",
+    )
+)
+microsoft = Provider(
+    ProviderConfig(
+        issuer="https://login.microsoftonline.com/my-tenant-id/v2.0",
+        client_id=os.environ["MICROSOFT_CLIENT_ID"],
+        client_secret=os.environ["MICROSOFT_CLIENT_SECRET"],
+        redirect_uri="https://app.example.com/auth/microsoft/callback",
+    )
+)
+
 app.include_router(create_router(google), prefix="/auth/google")
 app.include_router(create_router(microsoft), prefix="/auth/microsoft")
+```
+
+Each provider has its own redirect URI, with the prefix of its router in it.
+
+```{warning}
+Give all four required settings to each `ProviderConfig`. A `FASTGATE_` environment variable fills
+in an argument that you do not give, also for the second provider.
 ```
 
 Some things to know:
